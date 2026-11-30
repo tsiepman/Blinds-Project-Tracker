@@ -6,7 +6,7 @@
 // Runs on a schedule in GitHub Actions. The wall board reads the SharePoint list it
 // writes; nothing in the browser ever sees the D-Tools key.
 
-import { DTools, phaseEstimate, taskSpans, orderLines, catalogVendors,
+import { DTools, phaseEstimate, taskSpans, taskPhase, orderLines, catalogVendors,
          visitFromTask, visitFromServiceOrder, visitInWindow } from './dtools.mjs';
 import { Graph } from './graph.mjs';
 import { processWriteups } from './writeups.mjs';
@@ -194,7 +194,7 @@ async function main() {
     if (active || !prior) {
       const tasks = await si.tasks(p.Id);
       showTaskShape(tasks);
-      spans = taskSpans(tasks);
+      spans = keepPhase(taskSpans(tasks), prior?.TasksJson);
       // The same fetch feeds the field-visit log: who was scheduled where, recorded while
       // the task still exists.
       for (const t of tasks ?? []) {
@@ -551,6 +551,21 @@ async function showProjectShape(si, projects) {
     try { console.log(`  ${label}:\n${describe(await si.projectDetail(p.Id)).join('\n')}`); }
     catch (e) { console.log(`  ${label}: could not read (${String(e.message).slice(0, 100)})`); }
   }
+}
+
+/* Marking a task Completed in SI replaces its Progress ("Prewire") with "Completed", which
+   would turn finished rough-in work into finish work. If the saved copy of a task said it
+   was rough-in, keep that Progress; pct (100%) is what says it is done. Only works for a
+   task this sync saw before it was completed. */
+function keepPhase(spans, priorJson) {
+  let saved = [];
+  try { saved = JSON.parse(priorJson || '[]'); } catch {}
+  const before = new Map(saved.map(t => [t.id, t.progress]));
+  return spans.map(t => {
+    const was = before.get(t.id);
+    if (!/^\s*complete/i.test(t.progress) || !was || taskPhase(was, t.name) !== 'roughIn') return t;
+    return /^\s*complete/i.test(was) ? t : { ...t, progress: was, phase: 'roughIn' };
+  });
 }
 
 function num(v) { return Number(v) || 0; }
