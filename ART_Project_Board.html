@@ -296,6 +296,19 @@ function segmentsFor(p, range) {
       }
       segs.push({ phase, from: s, to: e, est: false, label: labelOf(real, s, e) });
       cursor = addDays(parseD(e), 7);
+      /* All the real work in this phase is finished but a later placeholder is still open:
+         that is the next visit, so it is drawn too. Without this a finished task from last
+         year hides next year's placeholder. (D-Tools completion: 0, 0.5 or 1.) */
+      const isDone = t => Number(t.pct) >= 1;
+      const lastReal = real[real.length - 1].start;
+      const next = real.every(isDone) ? held.filter(t => !isDone(t) && t.start >= lastReal) : [];
+      if (next.length) {
+        const from = next[0].start;
+        const len = days || (dayDiff(parseD(from), parseD(next[0].end || from)) + 1);
+        const to = iso(addDays(parseD(from), len - 1));
+        segs.push({ phase, from, to, est: true, label: (days ? days + 'd' : '') + ' planned' });
+        cursor = addDays(parseD(to), 7);
+      }
     } else if (held.length) {
       const from = held[0].start;
       const len = days || (dayDiff(parseD(from), parseD(held[0].end || from)) + 1);
