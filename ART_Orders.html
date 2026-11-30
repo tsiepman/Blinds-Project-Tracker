@@ -382,21 +382,40 @@ function taskPhaseOf(t) {
   return (p.startsWith('prewire') || p.startsWith('rough') || /rough|pre-?wire/.test(n)) ? 'roughIn' : 'finish';
 }
 function isPlaceholder(t) { return t.placeholder === true || /placeholder|tentative/i.test(String(t.name || '')); }
+function isDone(t) { return Number(t.pct) >= 1; }   // D-Tools sends completion as 0, 0.5 or 1
+
+/* Which of one phase's tasks say when that phase is DUE. A job can carry last year's
+   finished work and next year's placeholder at once, and the finished work must not win.
+     1. real tasks still open
+     2. otherwise an open placeholder dated after the last finished real task
+     3. otherwise whatever there is, flagged done: the phase has nothing left scheduled */
+function duePhase(ts) {
+  const real = ts.filter(t => !isPlaceholder(t));
+  const open = real.filter(t => !isDone(t));
+  if (open.length) return { tasks: open, placeholder: false, done: false };
+  const lastReal = real.map(t => t.start).sort().pop() || '';
+  const held = ts.filter(t => isPlaceholder(t) && !isDone(t) && t.start >= lastReal);
+  if (held.length) return { tasks: held, placeholder: true, done: false };
+  if (real.length) return { tasks: real, placeholder: false, done: true };
+  return ts.length ? { tasks: ts, placeholder: true, done: true } : null;
+}
 
 /* When a phase starts, for counting order-by dates back from it:
-     real tasks        -> the first real task
-     only a placeholder -> the placeholder's date
-     nothing           -> rough-in on the project start; finish a week after rough-in
-                          ends, rough-in's length coming from its quoted hours */
+     open real tasks    -> the first one still open
+     open placeholder   -> its date, once any real work before it is finished
+     all finished       -> the finished dates, so product never marked ordered still shows late
+     nothing            -> rough-in on the project start; finish a week after rough-in
+                           ends, rough-in's length coming from its quoted hours */
 function phaseDate(p, phase) {
   let tasks = [];
   try { tasks = JSON.parse(p.TasksJson || '[]'); } catch {}
   const span = ph => {
-    const ts = tasks.filter(t => t.start && taskPhaseOf(t) === ph).sort((a, b) => a.start.localeCompare(b.start));
-    const real = ts.filter(t => !isPlaceholder(t));
-    if (real.length) return { from: real[0].start, to: real.map(t => t.end || t.start).sort().pop() };
-    if (ts.length) return { from: ts[0].start, to: iso(addDays(parseD(ts[0].start), Math.max(1, estDays(p, ph)) - 1)) };
-    return null;
+    const due = duePhase(tasks.filter(t => t.start && taskPhaseOf(t) === ph));
+    if (!due) return null;
+    const from = due.tasks.map(t => t.start).sort()[0];
+    return due.placeholder
+      ? { from, to: iso(addDays(parseD(from), Math.max(1, estDays(p, ph)) - 1)) }
+      : { from, to: due.tasks.map(t => t.end || t.start).sort().pop() };
   };
   const rough = span('roughIn');
   if (phase === 'roughIn') return rough ? rough.from : (p.StartDate || null);
@@ -659,17 +678,17 @@ function jobList() {
          baffling when a job shows finish product that is not needed until February. The
          dates do not change what is listed; they explain it.
 
-         A real task beats a placeholder. Salespeople add "Finish Placeholder" when a quote
-         is approved to mark roughly when a phase starts, and once real tasks exist the
-         placeholder is the less accurate of the two. Placeholder dates are marked with ~
-         so a rough date never reads as a firm one. */
+         The date shown is for work still to do (see duePhase). Salespeople add "Finish
+         Placeholder" when a quote is approved to mark roughly when a phase starts; an open
+         real task beats it, a finished one does not. Placeholder dates are marked with ~
+         so a rough date never reads as a firm one. A phase with nothing left reads "done". */
       let spans = [];
       try { spans = JSON.parse(p.TasksJson || '[]'); } catch { spans = []; }
       const phaseStart = ph => {
-        const all = spans.filter(t => t.phase === ph && t.start);
-        const real = all.filter(t => !t.placeholder);
-        const pick = (real.length ? real : all).map(t => t.start).sort()[0] || '';
-        return { date: pick, placeholder: !real.length && all.length > 0 };
+        const due = duePhase(spans.filter(t => t.phase === ph && t.start));
+        if (!due) return { date: '', placeholder: false };
+        if (due.done) return { date: '', placeholder: false, done: true };
+        return { date: due.tasks.map(t => t.start).sort()[0], placeholder: due.placeholder };
       };
       return { p, lines, done: lines.filter(l => l.have >= l.need).length,
                rough: phaseStart('roughIn'), finish: phaseStart('finish') };
@@ -732,7 +751,7 @@ function jobsView() {
 function phaseDates(j) {
   const bit = (label, d) => d && d.date
     ? label + ' ' + (d.placeholder ? '~' : '') + fmtY(parseD(d.date))
-    : '';
+    : d && d.done ? label + ' done' : '';
   const parts = [bit('Rough-in', j.rough), bit('Finish', j.finish)].filter(Boolean);
   if (!parts.length) return '';
   const tip = (j.rough && j.rough.placeholder) || (j.finish && j.finish.placeholder)
