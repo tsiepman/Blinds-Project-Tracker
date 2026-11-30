@@ -382,7 +382,13 @@ function taskPhaseOf(t) {
   return (p.startsWith('prewire') || p.startsWith('rough') || /rough|pre-?wire/.test(n)) ? 'roughIn' : 'finish';
 }
 function isPlaceholder(t) { return t.placeholder === true || /placeholder|tentative/i.test(String(t.name || '')); }
-function isDone(t) { return Number(t.pct) >= 1; }   // D-Tools sends completion as 0, 0.5 or 1
+/* Over when marked Completed (D-Tools sends 0, 0.5 or 1) OR, for a real task, once its last
+   day has passed. Completion only reaches us if the task is published again, so a finished
+   visit can read 50% for good. A placeholder never expires by date. */
+function isDone(t) {
+  if (Number(t.pct) >= 1) return true;
+  return !isPlaceholder(t) && String(t.end > t.start ? t.end : t.start) < iso(new Date());
+}
 
 /* Which of one phase's tasks say when that phase is DUE. A job can carry last year's
    finished work and next year's placeholder at once, and the finished work must not win.
