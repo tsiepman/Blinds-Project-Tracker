@@ -116,9 +116,10 @@
 
   @media (max-width: 640px) {
     /* Let the header wrap onto a second line instead of squeezing controls off-screen. */
+    .alarm { position: static; }
     .header { padding: 6px 10px; gap: 6px; height: auto; min-height: 52px; flex-wrap: wrap; }
     .art-mark-name { display: none; }
-    .header-nav { order: 3; width: 100%; margin-left: 0; justify-content: space-between; }
+    .header-nav { order: 3; width: 100%; margin-left: 0; justify-content: space-between; flex-wrap: wrap; }
     .header-nav button { padding: 7px 10px; font-size: 12.5px; flex: 1; }
     .art-back { margin-left: auto !important; font-size: 12px; padding: 5px 9px; }
     .scan-input { font-size: 16px; }   /* below 16px iOS zooms the page on focus */
@@ -129,6 +130,24 @@
     table:not(.keep-cols) th:nth-child(n+4),
     table:not(.keep-cols) td:nth-child(n+4) { display: none; }
   }
+  .qty-over { color: var(--accent); }
+  .alarm { display: none; padding: 12px 16px; font-size: 14px; line-height: 1.5; position: sticky; top: 52px; z-index: 39; }
+  .alarm.bad { display: block; background: var(--accent); color: var(--on-accent); }
+  .alarm.warn { display: block; background: var(--yellow-dim); color: var(--yellow); border-bottom: 1px solid var(--yellow); }
+  .alarm.bad .btn { background: #fff; color: #111; }
+  .alarm-item { border-top: 1px solid rgba(255,255,255,.3); margin-top: 8px; padding-top: 8px; font-size: 12.5px; }
+  .type-note { display: none; margin-top: 10px; padding: 9px 12px; border-radius: var(--radius); background: var(--yellow-dim); color: var(--yellow); font-size: 13px; font-weight: 600; }
+  /* Barcode check */
+  .chk-result { border: 1px solid var(--border); border-left-width: 6px; border-radius: var(--radius); padding: 14px; margin-top: 12px; }
+  .chk-result.good { border-left-color: var(--green); background: var(--green-dim); }
+  .chk-result.warn { border-left-color: var(--yellow); background: var(--yellow-dim); }
+  .chk-result.bad { border-left-color: var(--accent); background: var(--accent-dim); }
+  .chk-big { font-size: 18px; font-weight: 700; overflow-wrap: anywhere; }
+  .chk-sub { font-size: 12.5px; color: var(--text2); margin-top: 3px; overflow-wrap: anywhere; }
+  .chk-row { padding: 10px 0; border-bottom: 1px solid var(--border); }
+  .chk-row:last-child { border-bottom: none; }
+  .chk-row-top { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .chk-row input { margin-top: 7px; padding: 8px 10px; font-size: 16px; }
   tr.tappable { cursor: pointer; }
   tr.tappable:hover td { background: var(--surface2); }
 </style>
@@ -148,11 +167,14 @@
     <button data-view="van">Van</button>
     <button data-view="exceptions">Loose ends <span id="excCount" class="exc-count" style="display:none"></span></button>
     <button data-view="recent">Recent</button>
+    <button data-view="check">Check</button>
     <button data-view="setup">Setup</button>
   </div>
   <span id="whoBadge" class="header-installer" style="display:none" onclick="changeInstaller()"></span>
   <a class="art-back" href="index.html" style="margin-left:0">← All tools</a>
 </div>
+
+<div id="alarm" class="alarm" role="alert"></div>
 
 <!-- AUTH -->
 <div id="view-auth" class="view active">
@@ -196,7 +218,7 @@
     </p>
     <div style="display:flex;gap:8px">
       <input id="labelBox" class="scan-input mono" placeholder="Scan the job label" autocomplete="off" style="flex:1">
-      <button class="btn btn-ghost" onclick="openCamera()" title="Scan with the phone camera" style="flex:0 0 auto;padding:0 16px;font-size:20px">📷</button>
+      <button class="btn btn-ghost" onclick="openCamera('label')" title="Scan with the phone camera" style="flex:0 0 auto;padding:0 16px;font-size:20px">📷</button>
     </div>
   </div>
 
@@ -223,6 +245,7 @@
         <span id="scanJobStatus"></span>
         <button class="btn btn-ghost btn-sm" onclick="printJobLabel()" id="btnLabel">Print pick sheet</button>
         <button class="btn btn-ghost btn-sm" onclick="markPicked()" id="btnPicked">Mark staged</button>
+        <button class="btn btn-ghost btn-sm" onclick="endNoQuote()" id="btnEndNoq">Finish</button>
       </div>
       <div id="dirBar" style="display:flex;gap:8px;margin-bottom:12px">
         <button id="dirOut" class="btn" style="flex:1" onclick="setDir('out')">↓ Taking out</button>
@@ -234,7 +257,7 @@
         <button class="btn btn-ghost" onclick="openCamera()" title="Scan with the phone camera" style="flex:0 0 auto;padding:0 16px;font-size:20px">📷</button>
       </div>
       <div class="row" style="margin-top:10px">
-        <div style="max-width:110px"><label class="fld">Qty</label><input id="scanQty" type="number" value="1" min="1"></div>
+        <div style="max-width:110px"><label class="fld">Qty</label><input id="scanQty" type="number" value="1" min="1" max="9999" inputmode="numeric"></div>
         <div><label class="fld">Pull type</label>
           <select id="scanType">
             <option value="job">Against this job</option>
@@ -249,10 +272,12 @@
         <label class="fld">RMA number <span style="color:var(--text3);text-transform:none;letter-spacing:0">— so the replacement can be chased if it never arrives</span></label>
         <input id="rmaNum" placeholder="Manufacturer's RMA reference">
       </div>
+      <div id="typeNote" class="type-note"></div>
+      <div id="scanResult" aria-live="polite"></div>
     </div>
 
     <div class="panel">
-      <div class="panel-head"><span class="panel-title">Picking list</span><span class="spacer"></span><span id="pickSummary" style="font-size:12px;color:var(--text3)"></span><button class="btn btn-ghost btn-sm" onclick="openAddLines()">Add lines</button></div>
+      <div class="panel-head"><span class="panel-title">Picking list</span><span class="spacer"></span><span id="pickSummary" style="font-size:12px;color:var(--text3)"></span><button class="btn btn-ghost btn-sm" onclick="openAddLines()" id="btnAddLines">Add lines</button></div>
       <div id="linesList"></div>
     </div>
 
@@ -300,6 +325,36 @@
   <div class="panel"><div id="recentList"></div></div>
 </div></div>
 
+<!-- BARCODE CHECK -->
+<div id="view-check" class="view"><div class="wrap">
+  <h1 class="page">Barcode check</h1>
+  <p class="page-sub">Scan anything on the shelf to see whether v5 knows what it is. Nothing is pulled and nothing is saved to SharePoint.</p>
+  <div class="panel">
+    <label class="fld">Scan barcode</label>
+    <div style="display:flex;gap:8px">
+      <input id="chkBox" class="scan-input mono" placeholder="Scan or type a barcode, then Enter" autocomplete="off" style="flex:1">
+      <button class="btn btn-ghost" onclick="openCamera('check')" title="Scan with the phone camera" style="flex:0 0 auto;padding:0 16px;font-size:20px">📷</button>
+    </div>
+    <div style="margin-top:10px"><button class="btn btn-ghost btn-sm" onclick="checkNoBarcode()">Item has no barcode</button></div>
+    <div id="chkResult" aria-live="polite"></div>
+  </div>
+  <div class="panel">
+    <div class="panel-head">
+      <span class="panel-title">Checked on this device</span>
+      <span class="spacer"></span>
+      <button class="btn btn-ghost btn-sm" id="chkToggle" onclick="toggleCheckAll()">Show all</button>
+      <button class="btn btn-sm" onclick="downloadCheck()">Download list</button>
+      <button class="btn btn-ghost btn-sm" onclick="clearCheck()">Clear</button>
+    </div>
+    <p id="chkSummary" style="color:var(--text2);font-size:13px;margin-bottom:6px"></p>
+    <div id="chkList"></div>
+  </div>
+  <div class="panel">
+    <div class="panel-head"><span class="panel-title">D-Tools model list</span><span class="spacer"></span><label class="btn btn-ghost btn-sm" style="cursor:pointer">Load file<input type="file" id="chkCatalog" accept=".csv,.txt,.tsv" style="display:none" onchange="loadCheckCatalog(this)"></label></div>
+    <p id="chkCatalogInfo" style="color:var(--text3);font-size:12.5px;line-height:1.55"></p>
+  </div>
+</div></div>
+
 <!-- SETUP -->
 <div id="view-setup" class="view"><div class="wrap">
   <h1 class="page">Setup</h1>
@@ -335,13 +390,35 @@
      Once saved it works for everyone, in v4 as well.</p>
   <div class="fldwrap"><label class="fld">Barcode scanned</label><input id="ukBarcode" class="mono" readonly></div>
   <div id="ukQuick" style="margin-bottom:12px"></div>
-  <div class="fldwrap"><label class="fld">D-Tools model <span style="color:var(--accent)">*</span></label><input id="ukModel" placeholder="Type it — e.g. AN-520-AP-I-1"></div>
+  <div class="fldwrap"><label class="fld">D-Tools model <span style="color:var(--accent)">*</span></label><input id="ukModel" list="modelList" autocomplete="off" placeholder="Type it — e.g. AN-520-AP-I-1"></div>
   <p style="font-size:12px;color:var(--yellow);margin:-6px 0 12px">Type or tap — don't scan the barcode again here.</p>
   <div class="fldwrap"><label class="fld">Description</label><input id="ukName" placeholder="What is it?"></div>
   <div class="fldwrap"><label class="fld">Unit cost</label><input id="ukCost" type="number" step="0.01" placeholder="0.00"></div>
   <div class="row">
     <button class="btn btn-ghost" onclick="closeUnknown()">Cancel</button>
-    <button class="btn" onclick="saveUnknown()">Save &amp; record pull</button>
+    <button class="btn" onclick="saveUnknown()">Save &amp; record</button>
+  </div>
+  <button class="btn btn-ghost btn-wide" id="btnUkLater" style="margin-top:10px" onclick="unknownLater()">Record it, sort out later</button>
+</div></div>
+<datalist id="modelList"></datalist>
+
+<!-- ONE BARCODE, TWO PRODUCTS MODAL -->
+<div id="modalPick" class="modal-bg"><div class="modal">
+  <h3>Which one is it?</h3>
+  <p>This barcode is saved against more than one product. Check the model on the box.</p>
+  <div id="pickBtns"></div>
+  <button class="btn btn-ghost btn-wide" onclick="closePick()">Cancel</button>
+</div></div>
+
+<!-- FIX A SCAN MODAL -->
+<div id="modalFix" class="modal-bg"><div class="modal">
+  <h3>Correct this scan</h3>
+  <p id="fixText"></p>
+  <div class="fldwrap"><label class="fld">Job</label><select id="fixJob"></select></div>
+  <div class="fldwrap" id="fixModelWrap"><label class="fld">D-Tools model</label><input id="fixModel" list="modelList" autocomplete="off" placeholder="e.g. AN-520-AP-I-1"></div>
+  <div class="row">
+    <button class="btn btn-ghost" onclick="closeFix()">Cancel</button>
+    <button class="btn" onclick="saveFix()">Save</button>
   </div>
 </div></div>
 
@@ -415,8 +492,9 @@ const LIST = { jobs: 'FulfillJobs', lines: 'FulfillLines', pulls: 'FulfillPulls'
 const INSTALLERS = ['Kevin', 'Adrian', 'Colin', 'Chris M', 'Chris T', 'Barry', 'Andrew', 'Darwin', 'Yoan', 'Trevor', 'Lyall'];
 
 let msalInstance = null, siteId = null, listIds = {};
+let productRows = [];   // every ProductLookup row as it is, before barcodes collapse into `products`
 let activeInstaller = null, activeJob = null;
-let jobLines = [], jobPulls = [], products = {}, jobs = [];
+let rawLines = [], jobLines = [], jobPulls = [], products = {}, jobs = [];
 let pendingScan = null;
 // 'out' takes stock off the shelf; 'in' brings it back. Returns matter: on a service
 // call a tech takes three things "just in case" and uses one. Without a way to bring
@@ -439,13 +517,24 @@ async function initMsal() {
 
 function signIn() { msalInstance.loginRedirect({ scopes: SCOPES }); }
 
-async function getToken() {
+function signInNeeded() { const e = new Error('Sign in again to save scans'); e.signIn = true; return e; }
+
+/* bg = a background save. Those must never yank the page away to a login screen while
+   somebody is scanning; they raise the alarm bar, which has its own sign-in button. */
+async function getToken(bg) {
   const accts = msalInstance.getAllAccounts();
-  if (!accts.length) { msalInstance.loginRedirect({ scopes: SCOPES }); return null; }
+  if (!accts.length) { if (bg) throw signInNeeded(); msalInstance.loginRedirect({ scopes: SCOPES }); return null; }
   try {
     const r = await msalInstance.acquireTokenSilent({ scopes: SCOPES, account: accts[0] });
+    needSignIn = false;
     return r.accessToken;
   } catch (e) {
+    // No network is not a sign-in problem. Redirecting here would strand the installer on
+    // a browser error page.
+    if (!navigator.onLine || /network|endpoints_resolution|post_request_failed|get_request_failed/i.test(String(e && (e.errorCode || e.message)))) {
+      throw new Error('No connection');
+    }
+    if (bg) throw signInNeeded();
     await msalInstance.acquireTokenRedirect({ scopes: SCOPES, account: accts[0] });
     return null;
   }
@@ -453,36 +542,51 @@ async function getToken() {
 
 /* ---------- graph ---------- */
 
-async function spFetch(method, path, body) {
-  const token = await getToken();
-  if (!token) return null;
-  const res = await fetch('https://graph.microsoft.com/v1.0' + path, {
-    method,
-    headers: {
-      Authorization: 'Bearer ' + token,
-      'Content-Type': 'application/json',
-      // SharePoint refuses $filter on a column that has no index. This header opts in.
-      // It is only safe below the 5,000-item list threshold, so JobKey should also be
-      // indexed on FulfillLines and FulfillPulls -- see SETUP. FulfillPulls will cross
-      // that threshold eventually.
-      'Prefer': 'HonorNonIndexedQueriesWarningMayFailRandomly'
-    },
-    body: body ? JSON.stringify(body) : undefined
-  });
-  if (!res.ok) throw new Error(method + ' ' + path + ' -> ' + res.status + ' ' + (await res.text()).slice(0, 300));
-  return res.status === 204 ? null : res.json();
+async function spFetch(method, path, body, bg) {
+  const token = await getToken(bg);
+  // Never return an empty answer here: an empty product list reads as "nothing exists".
+  if (!token) throw new Error('Signing in…');
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 25000);
+  try {
+    const res = await fetch('https://graph.microsoft.com/v1.0' + path, {
+      method,
+      signal: ctrl.signal,
+      headers: {
+        Authorization: 'Bearer ' + token,
+        'Content-Type': 'application/json',
+        // SharePoint refuses $filter on a column that has no index. This header opts in.
+        // It is only safe below the 5,000-item list threshold, so JobKey should also be
+        // indexed on FulfillLines and FulfillPulls -- see SETUP. FulfillPulls will cross
+        // that threshold eventually.
+        'Prefer': 'HonorNonIndexedQueriesWarningMayFailRandomly'
+      },
+      body: body ? JSON.stringify(body) : undefined
+    });
+    if (!res.ok) {
+      const text = (await res.text()).slice(0, 300);
+      console.error('Graph', method, path, res.status, body, text);
+      const e = new Error(method + ' ' + path + ' -> ' + res.status + ' ' + text);
+      e.status = res.status;
+      throw e;
+    }
+    return res.status === 204 ? null : await res.json();
+  } catch (e) {
+    if (e.name === 'AbortError') throw new Error('SharePoint did not answer in time');
+    throw e;
+  } finally { clearTimeout(timer); }
 }
 
-async function getSiteId() {
+async function getSiteId(bg) {
   if (siteId) return siteId;
-  const d = await spFetch('GET', '/sites/' + SITE_HOSTNAME + ':' + SITE_PATH);
+  const d = await spFetch('GET', '/sites/' + SITE_HOSTNAME + ':' + SITE_PATH, undefined, bg);
   siteId = d.id; return siteId;
 }
 
-async function getListId(name) {
+async function getListId(name, bg) {
   if (listIds[name]) return listIds[name];
-  const sid = await getSiteId();
-  const d = await spFetch('GET', '/sites/' + sid + '/lists/' + encodeURIComponent(name));
+  const sid = await getSiteId(bg);
+  const d = await spFetch('GET', '/sites/' + sid + '/lists/' + encodeURIComponent(name), undefined, bg);
   listIds[name] = d.id; return d.id;
 }
 
@@ -496,18 +600,18 @@ async function getListId(name) {
 async function getItems(listName, filter, opts) {
   if (typeof opts === 'number') opts = { top: opts };       // old call style
   const o = opts || {};
-  const sid = await getSiteId(), lid = await getListId(listName);
+  const sid = await getSiteId(o.bg), lid = await getListId(listName, o.bg);
   let url = '/sites/' + sid + '/lists/' + lid + '/items?expand=fields&$top=' + (o.top || 999);
   if (filter) url += '&$filter=' + encodeURIComponent(filter);
   if (o.orderby) url += '&$orderby=' + encodeURIComponent(o.orderby);
 
   const out = [];
-  let d = await spFetch('GET', url);
+  let d = await spFetch('GET', url, undefined, o.bg);
   while (d) {
     out.push(...(d.value || []));
     if (o.pageAll === false) break;
     if (!d['@odata.nextLink']) break;
-    d = await spFetch('GET', d['@odata.nextLink'].replace('https://graph.microsoft.com/v1.0', ''));
+    d = await spFetch('GET', d['@odata.nextLink'].replace('https://graph.microsoft.com/v1.0', ''), undefined, o.bg);
   }
   return out;
 }
@@ -523,14 +627,268 @@ async function getItemsOrFallback(listName, filter, opts, fallbackFilter) {
   }
 }
 
-async function createItem(listName, fields) {
-  const sid = await getSiteId(), lid = await getListId(listName);
-  return spFetch('POST', '/sites/' + sid + '/lists/' + lid + '/items', { fields });
+async function createItem(listName, fields, bg) {
+  const sid = await getSiteId(bg), lid = await getListId(listName, bg);
+  return spFetch('POST', '/sites/' + sid + '/lists/' + lid + '/items', { fields }, bg);
 }
 
 async function updateItem(listName, itemId, fields) {
   const sid = await getSiteId(), lid = await getListId(listName);
   return spFetch('PATCH', '/sites/' + sid + '/lists/' + lid + '/items/' + itemId + '/fields', fields);
+}
+
+/* ---------- outbox ----------
+   A scan is written to this device BEFORE anything is sent, and leaves the device only
+   once SharePoint has it. So a dropped connection, an expired sign-in, a closed tab or a
+   dead battery delays a scan; none of them loses it.
+
+   ScanId is what makes retrying safe. If a save might have worked (timeout, crash part way
+   through), the retry looks for the ScanId first and never posts it a second time. Set
+   ScanId to "enforce unique values" in SharePoint and the list refuses a duplicate too.
+
+   Rows are only ever ADDED. A return or an undo is its own row, with Reverses naming the
+   pull it takes back. Nothing in this page edits a quantity or touches QboInvoiceLineId or
+   an existing QboStatus -- those belong to the QuickBooks sync. */
+
+const OUT_PREFIX = 'v5_out_';
+const PULL_COLUMNS = ['JobKey', 'PullType', 'Barcode', 'Model', 'ProductName', 'Qty', 'UnitCost', 'UnitPrice', 'Installer',
+  'ScannedAt', 'FromLocation', 'ToLocation', 'QboStatus', 'Notes', 'RmaNumber', 'RmaStatus', 'ScanId', 'Reverses', 'Reviewed'];
+let outbox = new Map(), sessionRows = [], flushing = false, flushAgain = false, flushTimer = null, backoff = 0;
+let needSignIn = false, storageBad = false, missingColumns = [], columnsKnown = false;
+
+function newId() {
+  if (window.crypto && crypto.randomUUID) return crypto.randomUUID();
+  return Date.now().toString(36) + '-' + Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2);
+}
+
+function keepItem(it) {
+  try { localStorage.setItem(OUT_PREFIX + it.id, JSON.stringify(it)); it.kept = true; }
+  catch (e) { it.kept = false; storageBad = true; }
+}
+function storedItem(id) { try { return JSON.parse(localStorage.getItem(OUT_PREFIX + id) || 'null'); } catch (e) { return null; } }
+
+function loadOutbox() {
+  try {
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (!k || !k.startsWith(OUT_PREFIX)) continue;
+      const it = storedItem(k.slice(OUT_PREFIX.length));
+      if (!it || !it.fields || outbox.has(it.id)) continue;
+      it.kept = true; it.stuck = false;
+      outbox.set(it.id, it);
+      sessionRows.push(pullFrom(it.fields, null, true));
+    }
+  } catch (e) { storageBad = true; }
+}
+
+/* Records one movement. Synchronous on purpose: by the time this returns the scan is safe,
+   and the next scan cannot interleave with it. */
+function enqueue(fields) {
+  const f = { ...fields, ScanId: newId() };
+  const it = { id: f.ScanId, fields: f, tries: 0, err: '', stuck: false, at: Date.now() };
+  outbox.set(it.id, it);
+  keepItem(it);
+  const row = pullFrom(f, null, true);
+  sessionRows.push(row);
+  applyVan(f);
+  kick(0);
+  renderAlarm();
+  return row;
+}
+
+function kick(ms) { clearTimeout(flushTimer); flushTimer = setTimeout(flush, ms); }
+
+async function flush() {
+  if (flushing) { flushAgain = true; return; }   // scanned while sending: go round again
+  if (![...outbox.values()].some(it => !it.stuck)) { renderAlarm(); return; }
+  if (missingColumns.length) { renderAlarm(); return; }
+  flushing = true; flushAgain = false;
+  try {
+    // Two tabs on one device share the same stored scans. Only one may send at a time.
+    if (navigator.locks) await navigator.locks.request('v5-outbox', { ifAvailable: true }, async l => { if (l) await sendAll(); else kick(5000); });
+    else await sendAll();
+  } finally {
+    flushing = false;
+    renderAlarm();
+    if (flushAgain && !backoff && !needSignIn) kick(0);
+  }
+}
+
+async function sendAll() {
+  let sent = 0;
+  for (const it of [...outbox.values()]) {
+    if (it.stuck || !outbox.has(it.id)) continue;
+    try {
+      if (it.kept) {
+        const s = storedItem(it.id);
+        if (!s) { finish(it, null); continue; }      // another tab already saved it
+        it.tries = Math.max(it.tries, s.tries || 0);
+      }
+      let saved = null;
+      if (it.tries > 0) saved = (await getItems(LIST.pulls, "fields/ScanId eq '" + it.id + "'", { top: 1, pageAll: false, bg: true }))[0] || null;
+      if (!saved) {
+        it.tries++; keepItem(it);                    // recorded before sending, so a crash here still checks first next time
+        saved = await createItem(LIST.pulls, it.fields, true);
+      }
+      finish(it, saved && saved.id);
+      sent++; backoff = 0;
+    } catch (e) {
+      it.err = e.message; if (it.kept) keepItem(it);
+      if (e.signIn) { needSignIn = true; break; }
+      const temporary = !e.status || [401, 408, 409, 423, 429].includes(e.status) || e.status >= 500;
+      if (temporary) { backoff = Math.min(60, backoff ? backoff * 2 : 5); kick(backoff * 1000); alarmSound(); break; }
+      it.stuck = true; alarmSound();                 // SharePoint refused it; keep it, carry on with the rest
+    }
+  }
+  if (sent && (activeJob || noQuoteLabel)) scheduleRefresh();
+}
+
+function finish(it, spId) {
+  outbox.delete(it.id);
+  try { localStorage.removeItem(OUT_PREFIX + it.id); } catch (e) {}
+  const row = sessionRows.find(r => r.id === it.id);
+  if (row) { row.queued = false; row.spId = spId || row.spId; row.savedAt = Date.now(); }
+}
+
+function retryOutbox() { for (const it of outbox.values()) it.stuck = false; backoff = 0; kick(0); }
+
+function dropStuck(id) {
+  const it = outbox.get(id);
+  if (!it || !confirm('Throw away this scan?\n\n' + it.fields.Title + ' ×' + it.fields.Qty + ' by ' + it.fields.Installer + '\n\nIt has not been saved and cannot be recovered. Only do this if the product did not leave.')) return;
+  outbox.delete(id);
+  try { localStorage.removeItem(OUT_PREFIX + id); } catch (e) {}
+  sessionRows = sessionRows.filter(r => r.id !== id);
+  jobPulls = jobPulls.filter(r => r.id !== id);
+  refreshScreen(); renderAlarm();
+}
+
+function renderAlarm() {
+  const el = document.getElementById('alarm');
+  if (!el) return;
+  const all = [...outbox.values()], stuck = all.filter(i => i.stuck), n = all.length;
+  const scans = k => k + ' scan' + (k === 1 ? '' : 's');
+  let cls = '', html = '';
+  if (missingColumns.length) {
+    cls = 'bad';
+    html = '<b>Scans are not being saved.</b> FulfillPulls is missing: <span class="mono">' + esc(missingColumns.join(', ')) + '</span>. Add each as Single line of text, then reload.' + (n ? ' ' + scans(n) + ' held on this device.' : '');
+  } else if (storageBad && n) {
+    cls = 'bad'; html = '<b>Do not close this page.</b> ' + scans(n) + ' could not be stored on this device and only exist on this screen.';
+  } else if (needSignIn && n) {
+    cls = 'bad'; html = '<b>' + scans(n) + ' waiting.</b> Sign in again to save them. <button class="btn btn-sm" onclick="signIn()">Sign in</button>';
+  } else if (stuck.length) {
+    cls = 'bad';
+    html = '<b>' + scans(stuck.length) + ' refused by SharePoint.</b> Kept on this device. <button class="btn btn-sm" onclick="retryOutbox()">Try again</button>' +
+      stuck.map(i => '<div class="alarm-item"><span class="mono">' + esc(i.fields.Title) + '</span> ×' + esc(i.fields.Qty) + ' · ' + esc(i.fields.Installer) + '<br><span style="opacity:.8">' + esc(String(i.err).slice(0, 180)) + '</span> <button class="btn btn-ghost btn-sm" onclick="dropStuck(\'' + esc(i.id) + '\')">Throw away</button></div>').join('');
+  } else if (n && (backoff || !navigator.onLine)) {
+    cls = 'warn'; html = '<b>' + scans(n) + ' waiting to save.</b> Kept on this device and retrying. Carry on scanning. <button class="btn btn-ghost btn-sm" onclick="retryOutbox()">Try now</button>';
+  }
+  el.className = 'alarm ' + cls; el.innerHTML = html;
+}
+
+async function checkColumns() {
+  try {
+    const sid = await getSiteId(), lid = await getListId(LIST.pulls);
+    const d = await spFetch('GET', '/sites/' + sid + '/lists/' + lid + '/columns?$top=200');
+    const have = new Set((d.value || []).map(c => c.name));
+    missingColumns = PULL_COLUMNS.filter(c => !have.has(c));
+    columnsKnown = true;
+  } catch (e) { /* cannot tell -- a genuine problem shows up as a refused scan */ }
+  renderAlarm();
+}
+
+window.addEventListener('online', () => { backoff = 0; kick(0); });
+window.addEventListener('offline', renderAlarm);
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && outbox.size) kick(0); });
+// Stored scans survive a reload. Only warn about ones that could not be stored.
+window.addEventListener('beforeunload', e => { if ([...outbox.values()].some(it => !it.kept)) { e.preventDefault(); e.returnValue = ''; } });
+
+/* Two sounds, because nobody watches the screen while scanning. */
+let audioCtx = null;
+function beep(freq, ms, times) {
+  try {
+    audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
+    for (let i = 0; i < (times || 1); i++) {
+      const o = audioCtx.createOscillator(), g = audioCtx.createGain(), t = audioCtx.currentTime + i * (ms + 70) / 1000;
+      o.frequency.value = freq; g.gain.value = 0.15; o.connect(g); g.connect(audioCtx.destination);
+      o.start(t); o.stop(t + ms / 1000);
+    }
+  } catch (e) {}
+  if (navigator.vibrate) navigator.vibrate((times || 1) > 1 ? [150, 80, 150] : 60);
+}
+function okSound() { beep(1200, 70, 1); }
+function alarmSound() { beep(260, 220, 3); }
+
+/* ---------- movement arithmetic ---------- */
+
+function pullFrom(f, spId, queued) {
+  return { id: f.ScanId || 'sp:' + spId, spId: spId || null, fields: f, jobKey: f.JobKey || '', model: f.Model || '', barcode: f.Barcode || '',
+           name: f.ProductName || '', qty: parseFloat(f.Qty) || 0, type: f.PullType || 'job', installer: f.Installer || '', at: f.ScannedAt || '',
+           qboStatus: f.QboStatus || '', reverses: f.Reverses || '', price: parseFloat(f.UnitPrice) || 0, cost: parseFloat(f.UnitCost) || 0,
+           from: f.FromLocation || 'warehouse', to: f.ToLocation || 'job', queued: !!queued, savedAt: 0 };
+}
+
+// Server rows plus anything recorded here that the server has not shown us yet. The two
+// minutes cover SharePoint being slow to list a row it has just accepted.
+function mergeRows(server, keep) {
+  const have = new Set(server.map(r => r.id));
+  return server.concat(sessionRows.filter(r => !have.has(r.id) && (!keep || keep(r)) && (r.queued || Date.now() - r.savedAt < 120000)));
+}
+
+/* What is left of each row once its returns and undos are taken off. 'cancelled' rows are
+   from before returns had their own linked rows: both halves are ignored together. */
+function remaining(rows) {
+  const live = rows.filter(p => p.qboStatus !== 'cancelled'), kids = new Map(), memo = new Map();
+  for (const p of live) if (p.reverses) { if (!kids.has(p.reverses)) kids.set(p.reverses, []); kids.get(p.reverses).push(p); }
+  const eff = p => {
+    if (memo.has(p.id)) return memo.get(p.id);
+    memo.set(p.id, p.qty);
+    const v = p.qty + (kids.get(p.id) || []).reduce((n, k) => n + eff(k), 0);
+    memo.set(p.id, v);
+    return v;
+  };
+  live.forEach(eff);
+  return memo;
+}
+
+const isReversal = p => p.type === 'return' || p.type === 'undo';
+const sameProduct = (p, prod) => prod.model ? sameModel(p.model, prod.model) : (!p.model && p.barcode === prod.barcode);
+
+/* An estimate often lists one model several times -- a keypad per room. Those are one line
+   to the person picking, but each keeps its own price. */
+function groupLines(raw) {
+  const map = new Map();
+  for (const l of raw) {
+    const k = l.model.trim().toLowerCase();
+    if (!map.has(k)) map.set(k, { model: l.model, name: l.name, quoted: 0, pulled: 0, parts: [] });
+    const g = map.get(k);
+    g.quoted += l.quoted; g.name = g.name || l.name;
+    g.parts.push({ quoted: l.quoted, price: l.price });
+  }
+  return [...map.values()];
+}
+
+function recount() {
+  const left = remaining(jobPulls);
+  for (const l of jobLines) {
+    l.pulled = Math.max(0, jobPulls.reduce((n, p) => n + ((p.type === 'job' || p.type === 'extra') && sameModel(p.model, l.model) ? (left.get(p.id) || 0) : 0), 0));
+  }
+}
+
+// Splits a quantity across the estimate. Whatever the estimate does not cover is an extra,
+// including the part of one scan that runs past the quoted amount.
+function allocate(line, qty, already) {
+  const out = [];
+  let left = qty, skip = already;
+  for (const part of (line ? line.parts : [])) {
+    const n = Math.min(Math.max(0, part.quoted - skip), left);
+    skip = Math.max(0, skip - part.quoted);
+    if (n <= 0) continue;
+    const last = out[out.length - 1];
+    if (last && last.price === part.price) last.qty += n; else out.push({ qty: n, price: part.price, type: 'job' });
+    left -= n;
+  }
+  if (left > 0) out.push({ qty: left, price: 0, type: 'extra' });
+  return out;
 }
 
 /* ---------- boot ---------- */
@@ -542,9 +900,16 @@ async function afterSignIn() {
     await Promise.all(Object.values(LIST).map(n => getListId(n).catch(() => null)));
     setStatus('connected', 'SharePoint');
     document.getElementById('nav').style.display = 'flex';
+    readCheckStore();
+    loadOutbox();
+    renderAlarm();
+    checkColumns().then(() => kick(0));
     await loadProducts();
-    activeInstaller = localStorage.getItem('v5_installer');
-    if (activeInstaller) { showWho(false); await loadJobs(); show('jobs'); }
+    // The name is only remembered for the day. A shared scanner left on yesterday's name
+    // would put this morning's pulls on the wrong person.
+    const today = new Date().toLocaleDateString('en-CA');
+    activeInstaller = localStorage.getItem('v5_installer_day') === today ? localStorage.getItem('v5_installer') : null;
+    if (activeInstaller) { showWho(false); startVan(); await loadJobs(); show('jobs'); }
     else showWho(true);
   } catch (e) {
     setStatus('error', 'Connection failed');
@@ -564,6 +929,7 @@ function show(v) {
   if (v === 'recent') loadRecent();
   if (v === 'exceptions') loadExceptions();
   if (v === 'van') loadVan();
+  if (v === 'check') openCheck();
   if (v === 'setup') { checkLists(); showProdStats(); }
   if (v === 'scan') setTimeout(() => document.getElementById('scanBox')?.focus(), 60);
 }
@@ -584,38 +950,70 @@ function showWho(showScreen) {
 
 async function pickInstaller(name) {
   activeInstaller = name;
-  localStorage.setItem('v5_installer', name);
+  try { localStorage.setItem('v5_installer', name); localStorage.setItem('v5_installer_day', new Date().toLocaleDateString('en-CA')); } catch (e) {}
   showWho(false);
+  startVan();
   await loadJobs();
   show('jobs');
 }
 
 function changeInstaller() { showWho(true); }
 
+// Until this has loaded, pulls are taken as coming off the shelf.
+function startVan() { vanStock = []; vanLoadedFor = null; fetchVan().catch(() => {}); }
+
 /* ---------- products ---------- */
 
 async function loadProducts() {
   const items = await getItems(LIST.products);
+  // Keep the last good list rather than treat every barcode as unknown.
+  if (!items.length) throw new Error('The product list came back empty');
   products = {};
+  productRows = [];
   for (const it of items) {
     const f = it.fields || {};
     // Some rows carry more than one barcode in a single field. Split so every
     // barcode resolves, rather than only the first.
     const codes = String(f.Barcode || '').split(/[,;]/).map(s => s.trim()).filter(Boolean);
+    productRows.push({ codes: codes.map(c => c.toLowerCase()), model: String(f.Model || '').trim(), name: f.ProductName || '', mfrSku: f.MfrSKU || '' });
     for (const bc of codes) {
-      products[bc.toLowerCase()] = {
+      addProduct(bc.toLowerCase(), {
         spId: it.id,
         barcode: bc,
         name: f.ProductName || '',
         model: f.Model || '',
         mfrSku: f.MfrSKU || '',
         cost: parseFloat(f.UnitCost) || 0
-      };
+      });
     }
+  }
+  buildZeroIndex();
+}
+
+// One barcode on two rows with different models is a question, not a coin toss.
+function mergeProduct(was, p) {
+  if (!was || !was.model) return p;
+  if (!p.model || sameModel(was.model, p.model)) return was;
+  const list = (was.choices || [was]).filter(c => !sameModel(c.model, p.model)).concat(p);
+  return { ...list[0], choices: list };
+}
+function addProduct(code, p) { products[code] = mergeProduct(products[code], p); }
+
+// Scanners and cameras disagree about the leading zero on a UPC.
+let productsNoZero = {};
+function buildZeroIndex() {
+  productsNoZero = {};
+  for (const k in products) {
+    const z = k.replace(/^0+/, '');
+    if (!z) continue;
+    for (const p of (products[k].choices || [products[k]])) productsNoZero[z] = mergeProduct(productsNoZero[z], p);
   }
 }
 
-function lookup(barcode) { return products[String(barcode).trim().toLowerCase()] || null; }
+function lookup(barcode) {
+  const c = String(barcode).trim().toLowerCase();
+  return products[c] || productsNoZero[c.replace(/^0+/, '')] || null;
+}
 
 /* ---------- jobs ---------- */
 
@@ -645,30 +1043,54 @@ function statusTag(s) {
   return '<span class="tag ' + v[0] + '">' + v[1] + '</span>';
 }
 
+function currentKey() { return activeJob ? (activeJob.estimateId || activeJob.number) : noQuoteKey(); }
+function odata(s) { return String(s).replace(/'/g, "''"); }
+async function pullsFor(key) {
+  return (await getItems(LIST.pulls, "fields/JobKey eq '" + odata(key) + "'")).map(i => pullFrom(i.fields || {}, i.id));
+}
+async function linesFor(key) {
+  return (await getItems(LIST.lines, "fields/JobKey eq '" + odata(key) + "'")).map(i => {
+    const f = i.fields || {};
+    return { spId: i.id, model: f.Model || '', name: f.ProductName || '', quoted: parseFloat(f.QtyQuoted) || 0, price: parseFloat(f.UnitPrice) || 0 };
+  }).filter(l => l.model);
+}
+
+// Everything that could wrongly carry from one job to the next.
+function resetScanControls() {
+  document.getElementById('scanQty').value = 1;
+  document.getElementById('scanType').value = activeJob ? 'job' : 'noquote';
+  document.getElementById('rmaNum').value = '';
+  document.getElementById('scanResult').innerHTML = '';
+  scanDir = 'out';
+}
+
+let openSeq = 0, lastScan = [];
 async function openJob(spId) {
-  activeJob = jobs.find(j => String(j.spId) === String(spId));
-  if (!activeJob) return;
+  const job = jobs.find(j => String(j.spId) === String(spId));
+  if (!job) return false;
+  const seq = ++openSeq;
   setStatus('loading', 'Loading job…');
   try {
-    const key = activeJob.estimateId || activeJob.number;
-    const [lines, pulls] = await Promise.all([
-      getItems(LIST.lines, "fields/JobKey eq '" + key.replace(/'/g, "''") + "'"),
-      getItems(LIST.pulls, "fields/JobKey eq '" + key.replace(/'/g, "''") + "'")
-    ]);
-    jobLines = lines.map(i => {
-      const f = i.fields || {};
-      return { spId: i.id, model: f.Model || '', name: f.ProductName || '', quoted: parseFloat(f.QtyQuoted) || 0, pulled: parseFloat(f.QtyPulled) || 0, price: parseFloat(f.UnitPrice) || 0 };
-    });
-    jobPulls = pulls.map(i => {
-      const f = i.fields || {};
-      return { spId: i.id, model: f.Model || '', name: f.ProductName || '', qty: parseFloat(f.Qty) || 0,
-               type: f.PullType || 'job', installer: f.Installer || '', at: f.ScannedAt || '',
-               qboStatus: f.QboStatus || '', qboLineId: f.QboInvoiceLineId || '' };
-    });
+    const key = job.estimateId || job.number;
+    const [lines, pulls] = await Promise.all([linesFor(key), pullsFor(key)]);
+    if (seq !== openSeq) return false;        // a different job was opened while this one loaded
+    // Only now does the job change. If loading had failed, the screen and the scans would
+    // otherwise disagree about which job is open.
+    activeJob = job; noQuoteLabel = null;
+    rawLines = lines; jobLines = groupLines(lines);
+    jobPulls = mergeRows(pulls, r => r.jobKey === key);
+    resetScanControls();
     setStatus('connected', 'SharePoint');
     renderScan();
     show('scan');
-  } catch (e) { setStatus('error', 'Error'); toast(e.message, true); }
+    return true;
+  } catch (e) {
+    if (seq !== openSeq) return false;
+    setStatus('error', 'Error');
+    alarmSound();
+    toast('Job ' + job.number + ' did not open: ' + e.message, true);
+    return false;
+  }
 }
 
 // No-quote work still needs a key, so returns can find the original pull and so the
@@ -679,30 +1101,64 @@ function noQuoteKey() { return noQuoteLabel ? 'NOQ:' + noQuoteLabel : ''; }
 async function startNoQuote() {
   const label = document.getElementById('nqLabel').value.trim();
   if (!label) { toast('Give the job a name first', true); return; }
-  noQuoteLabel = label;
-  activeJob = null; jobLines = []; jobPulls = [];
+  const seq = ++openSeq, key = 'NOQ:' + label;
   // Reload anything already scanned under this label, so a return later in the day
   // finds what went out this morning.
-  try {
-    const key = noQuoteKey().replace(/'/g, "''");
-    const pulls = await getItems(LIST.pulls, "fields/JobKey eq '" + key + "'");
-    jobPulls = pulls.map(i => {
-      const f = i.fields || {};
-      return { spId: i.id, model: f.Model || '', name: f.ProductName || '', qty: parseFloat(f.Qty) || 0,
-               type: f.PullType || 'noquote', installer: f.Installer || '', at: f.ScannedAt || '',
-               qboStatus: f.QboStatus || '', qboLineId: f.QboInvoiceLineId || '' };
-    });
-  } catch (e) { /* first use of this label -- nothing to load */ }
+  let pulls = [];
+  try { pulls = await pullsFor(key); }
+  catch (e) { toast('Could not load earlier scans for this name — new scans are still recorded', true); }
+  if (seq !== openSeq) return;
+  activeJob = null; noQuoteLabel = label;
+  rawLines = []; jobLines = [];
+  jobPulls = mergeRows(pulls, r => r.jobKey === key);
+  resetScanControls();
   renderScan();
   setTimeout(() => document.getElementById('scanBox').focus(), 60);
 }
+
+function endNoQuote() {
+  openSeq++;
+  noQuoteLabel = null; rawLines = []; jobLines = []; jobPulls = [];
+  document.getElementById('nqLabel').value = '';
+  renderScan();
+  document.getElementById('labelBox').focus();
+}
+
+let refreshTimer = null;
+function scheduleRefresh() { clearTimeout(refreshTimer); refreshTimer = setTimeout(refreshPulls, 1500); }
+// Picks up what another installer has scanned on the same job.
+async function refreshPulls() {
+  const key = currentKey(), seq = openSeq;
+  if (!key) return;
+  try {
+    const pulls = await pullsFor(key);
+    if (seq !== openSeq || key !== currentKey()) return;
+    jobPulls = mergeRows(pulls, r => r.jobKey === key);
+    renderLines(); renderJobPulls();
+  } catch (e) { /* the next scan or reopen tries again */ }
+}
+function refreshScreen() { if (activeJob || noQuoteLabel) { renderLines(); renderJobPulls(); } }
 
 function setDir(d) {
   scanDir = d;
   document.getElementById('dirOut').className = d === 'out' ? 'btn' : 'btn btn-ghost';
   document.getElementById('dirIn').className = d === 'in' ? 'btn' : 'btn btn-ghost';
   document.getElementById('scanLbl').textContent = d === 'in' ? 'Scan barcode to bring back' : 'Scan barcode';
+  renderLines();
+  renderTypeNote();
   document.getElementById('scanBox').focus();
+}
+
+// Says out loud what the pull type will do, since some types never reach an invoice.
+function renderTypeNote() {
+  const t = document.getElementById('scanType').value, el = document.getElementById('typeNote');
+  document.getElementById('rmaWrap').style.display = t === 'warranty' ? 'block' : 'none';
+  const m = scanDir === 'in' ? 'Bringing back: every scan comes OFF this job until you switch to Taking out.'
+    : { supplies: 'SHOP SUPPLIES: every scan is recorded but not billed to this job, until you change it.',
+        vanrestock: 'VAN RESTOCK: every scan goes onto your van and is not billed, until you change it.',
+        warranty: 'WARRANTY: the next scan is not billed. This resets after one scan.' }[t];
+  el.style.display = m ? 'block' : 'none';
+  el.textContent = m || '';
 }
 
 function renderScan() {
@@ -724,16 +1180,18 @@ function renderScan() {
   }
   // A no-quote job has no estimate number, so there is nothing to put on a label.
   document.getElementById('btnLabel').style.display = activeJob ? '' : 'none';
+  document.getElementById('btnAddLines').style.display = activeJob ? '' : 'none';
+  document.getElementById('btnEndNoq').style.display = activeJob ? 'none' : '';
 
-  // Without an estimate there is nothing to pull "against", so hide the option
-  // rather than let it silently record nothing useful.
+  // "Against this job" only with an estimate, "no quote" only without one.
   const sel = document.getElementById('scanType');
   sel.options[0].disabled = !activeJob;
   sel.options[0].text = activeJob ? 'Against this job' : 'Against this job (no estimate)';
+  sel.options[1].disabled = !!activeJob;
   if (!activeJob && sel.value === 'job') sel.value = 'noquote';
+  if (activeJob && sel.value === 'noquote') sel.value = 'job';
 
   setDir(scanDir);
-  renderLines();
   renderJobPulls();
 }
 
@@ -744,28 +1202,37 @@ function renderLines() {
     document.getElementById('pickSummary').textContent = '';
     return;
   }
+  recount();
   let done = 0;
-  el.innerHTML = jobLines.map(l => {
-    const cls = l.pulled >= l.quoted ? 'qty-done' : (l.pulled > 0 ? 'qty-part' : 'qty-none');
+  el.innerHTML = jobLines.map((l, i) => {
+    const over = l.pulled > l.quoted;
+    const cls = over ? 'qty-over' : l.pulled >= l.quoted ? 'qty-done' : (l.pulled > 0 ? 'qty-part' : 'qty-none');
     if (l.pulled >= l.quoted) done++;
+    // For product with no barcode, or one that will not scan.
     return '<div class="jobline"><div class="jobline-main"><div class="jobline-model">' + esc(l.model) + '</div><div class="jobline-name">' + esc(l.name) + '</div></div>' +
-      '<div class="jobline-qty ' + cls + '">' + l.pulled + ' / ' + l.quoted + '</div></div>';
+      '<div class="jobline-qty ' + cls + '">' + l.pulled + ' / ' + l.quoted + (over ? ' over' : '') + '</div>' +
+      '<button class="btn btn-ghost btn-sm" onclick="tapLine(' + i + ')">' + (scanDir === 'in' ? 'Return' : 'Pull') + '</button></div>';
   }).join('');
   document.getElementById('pickSummary').textContent = done + ' of ' + jobLines.length + ' lines complete';
 }
 
 function renderJobPulls() {
   const el = document.getElementById('jobPulls');
-  if (!jobPulls.length) { el.innerHTML = '<div class="empty">Nothing pulled yet.</div>'; return; }
-  // "Returned" on both halves of a return. Warehouse-readable; the underlying
-  // QboStatus stays 'cancelled', which is what stops either row reaching QuickBooks.
-  const badge = p => (p.type === 'return' || p.qboStatus === 'cancelled') ? '<span class="tag t-done">Returned</span>'
+  const rows = jobPulls.slice().sort((a, b) => String(b.at).localeCompare(String(a.at)));
+  if (!rows.length) { el.innerHTML = '<div class="empty">Nothing pulled yet.</div>'; return; }
+  const left = remaining(jobPulls);
+  const gone = p => p.qboStatus === 'cancelled' || (!isReversal(p) && (left.get(p.id) || 0) <= 0);
+  const badge = p => p.type === 'undo' ? '<span class="tag t-open">Undo</span>'
+    : p.type === 'return' ? '<span class="tag t-done">Returned</span>'
+    : p.qboStatus === 'cancelled' ? '<span class="tag t-done">Returned</span>'
     : p.type === 'extra' ? '<span class="tag t-extra">Extra</span>'
+    : p.type === 'unknown' ? '<span class="tag t-short">Unidentified</span>'
     : esc(p.type);
-  el.innerHTML = '<table><thead><tr><th>Model</th><th>Qty</th><th>Type</th><th>By</th></tr></thead><tbody>' +
-    jobPulls.slice().reverse().map(p => '<tr' + (p.qboStatus === 'cancelled' ? ' style="opacity:.55"' : '') +
-      '><td class="mono">' + esc(p.model || '—') + '</td><td' + (p.qty < 0 ? ' style="color:var(--green)"' : '') + '>' +
-      (p.qty > 0 ? '+' : '') + p.qty + '</td><td>' + badge(p) + '</td><td>' + esc(p.installer) + '</td></tr>').join('') + '</tbody></table>';
+  el.innerHTML = '<table class="keep-cols"><thead><tr><th>Model</th><th>Qty</th><th>Type</th><th>By</th><th></th></tr></thead><tbody>' +
+    rows.map(p => '<tr' + (gone(p) ? ' style="opacity:.5"' : '') +
+      '><td class="mono">' + esc(p.model || p.barcode || '—') + (p.queued ? ' <span class="tag t-picked">saving</span>' : '') + '</td><td' + (p.qty < 0 ? ' style="color:var(--green)"' : '') + '>' +
+      (p.qty > 0 ? '+' : '') + p.qty + '</td><td>' + badge(p) + '</td><td>' + esc(p.installer) + '</td><td style="text-align:right">' +
+      (canUndo(p, left) ? '<button class="btn btn-ghost btn-sm" onclick="undoRow(\'' + esc(p.id) + '\')">Undo</button>' : '') + '</td></tr>').join('') + '</tbody></table>';
 }
 
 /* ---------- scanning ---------- */
@@ -781,110 +1248,128 @@ document.getElementById('labelBox').addEventListener('keydown', async e => {
   await handleJobLabel(v.toUpperCase().startsWith(JOB_PREFIX) ? v : JOB_PREFIX + v);
 });
 
-document.getElementById('scanType').addEventListener('change', e => {
-  document.getElementById('rmaWrap').style.display = e.target.value === 'warranty' ? 'block' : 'none';
-});
+document.getElementById('scanType').addEventListener('change', renderTypeNote);
 
 document.getElementById('scanBox').addEventListener('keydown', e => {
   if (e.key !== 'Enter') return;
   e.preventDefault();
   const bc = e.target.value.trim();
-  if (bc) handleScan(bc);
   e.target.value = '';
+  if (bc) handleScan(bc);
 });
 
+// Scanned with the cursor in the Qty box: it is a product, not two hundred million of one.
+document.getElementById('scanQty').addEventListener('keydown', e => {
+  if (e.key !== 'Enter') return;
+  e.preventDefault();
+  const v = e.target.value.trim();
+  if (looksLikeBarcode(v)) { e.target.value = 1; handleScan(v); }
+  document.getElementById('scanBox').focus();
+});
+
+function scanResult(bad, title, sub, rows) {
+  lastScan = rows || [];
+  document.getElementById('scanResult').innerHTML = '<div class="chk-result ' + (bad ? 'bad' : 'good') + '"><div class="chk-big">' + esc(title) + '</div>' +
+    (sub ? '<div class="chk-sub">' + esc(sub) + '</div>' : '') +
+    (lastScan.length ? '<div style="margin-top:8px"><button class="btn btn-ghost btn-sm" onclick="undoLast()">Undo this scan</button></div>' : '') + '</div>';
+  toast(title, bad);
+  if (bad) alarmSound(); else okSound();
+}
+
+function askingSomething() { return !!(pendingScan || pendingLink || pendingPick || pendingFix); }
+
+// Returns a usable quantity, or 0 when the scan must not go ahead.
+function readQty() {
+  const n = parseInt(document.getElementById('scanQty').value, 10);
+  if (!(n >= 1)) { scanResult(true, 'Not recorded: check the quantity'); return 0; }
+  if (n > 9999) { document.getElementById('scanQty').value = 1; scanResult(true, 'Not recorded: ' + n + ' looks like a barcode in the Qty box', 'Scan it again'); return 0; }
+  if (n > 100 && !confirm('Quantity ' + n + '. Is that right?')) { scanResult(true, 'Not recorded'); return 0; }
+  return n;
+}
+
 async function handleScan(barcode) {
+  // A question on screen belongs to the last scan. Taking another would throw that one away.
+  if (askingSomething()) { alarmSound(); toast('⚠ Answer the question on screen first — that scan was not recorded', true); return; }
   // A job label switches jobs rather than recording a pull.
   if (barcode.toUpperCase().startsWith(JOB_PREFIX)) return handleJobLabel(barcode);
+  if (!activeJob && !noQuoteLabel) { alarmSound(); toast('⚠ Not recorded — open a job first', true); return; }
 
-  const qty = Math.max(1, parseInt(document.getElementById('scanQty').value) || 1);
+  const qty = readQty();
+  if (!qty) return;
   const type = document.getElementById('scanType').value;
-  const p = lookup(barcode);
+  let p = lookup(barcode);
 
+  // Bringing back something that went out unidentified.
+  if (scanDir === 'in' && (!p || !p.model)) {
+    const left = remaining(jobPulls);
+    if (jobPulls.some(r => r.type === 'unknown' && r.barcode === barcode && (left.get(r.id) || 0) > 0)) return recordReturn({ barcode, model: '', name: '', cost: 0 }, qty);
+  }
+  // One barcode saved against two products. If only one is on this estimate that settles
+  // it; otherwise a person has to say.
+  if (p && p.choices) {
+    const here = p.choices.filter(c => jobLines.some(l => sameModel(l.model, c.model)) || jobPulls.some(r => sameModel(r.model, c.model)));
+    if (here.length !== 1) { askPick(p.choices, qty, type); return; }
+    p = here[0];
+  }
   if (!p) { promptUnknown(barcode, qty, type); return; }
   // Re-prompt on rows where a barcode was saved into Model by mistake.
   if (!p.model || looksLikeBarcode(p.model)) { promptUnknown(barcode, qty, type, p); return; }
 
-  await recordPull(p, qty, type);
+  recordPull(p, qty, type);
 }
 
-/* Bringing stock back.
-
-   A return before invoicing should CANCEL, not credit -- if the original pull has not
-   reached QuickBooks yet, the cleanest outcome is that neither row ever posts, so the
-   customer never sees a charge and a credit for the same item. Only a return after
-   invoicing needs a real credit. Nothing posts today, so every return is currently the
-   simple case, but the code has to know the difference before the sync exists. */
-async function recordReturn(prod, qty) {
-  const key = activeJob ? (activeJob.estimateId || activeJob.number) : noQuoteKey();
-  const label = activeJob ? '' : (noQuoteLabel || '');
-
-  // Find outbound pulls of this product on this job that have not been billed.
-  const candidates = jobPulls.filter(p =>
-    sameModel(p.model, prod.model) && p.qty > 0 && !p.qboLineId &&
-    (p.qboStatus === 'pending' || !p.qboStatus));
-
-  const available = candidates.reduce((n, p) => n + p.qty, 0);
-  if (available <= 0) { toast('⚠ "' + (prod.model || prod.barcode) + '" was not taken out on this job', true); return; }
-  if (qty > available) { toast('⚠ Only ' + available + ' of that went out — returning ' + available, true); qty = available; }
-
-  try {
-    /* Cancel the unbilled outbound rows this return covers.
-
-       Order matters. Extras go back first: they are the "just in case" items, and they
-       are what actually comes back. Take three access points for a job quoting two, use
-       one, and the two returned should leave the estimate line reading 1 of 2 with the
-       extra cancelled -- not the line wiped to zero.
-
-       Within each group, newest first. */
-    const ordered = candidates.slice()
-      .sort((a, b) => (a.type === 'extra' ? 0 : 1) - (b.type === 'extra' ? 0 : 1) ||
-                      String(b.at || '').localeCompare(String(a.at || '')));
-
-    let remaining = qty;
-    let lineQtyReturned = 0;   // only pulls that counted against the estimate line
-    for (const p of ordered) {
-      if (remaining <= 0) break;
-      const take = Math.min(p.qty, remaining);
-      if (take === p.qty) {
-        await updateItem(LIST.pulls, p.spId, { QboStatus: 'cancelled', Notes: 'Returned ' + new Date().toISOString().slice(0, 10) });
-        p.qboStatus = 'cancelled';
-      } else {
-        await updateItem(LIST.pulls, p.spId, { Qty: String(p.qty - take) });
-        p.qty -= take;
-      }
-      if (p.type !== 'extra') lineQtyReturned += take;
-      remaining -= take;
-    }
-
-    // Record the return itself so the movement is visible, not just netted away.
-    const item = await createItem(LIST.pulls, {
-      Title: (prod.model || prod.barcode) + ' (return)',
-      JobKey: key, PullType: 'return', Barcode: prod.barcode, Model: prod.model,
-      ProductName: prod.name, Qty: String(-qty), UnitCost: String(prod.cost || 0), UnitPrice: '0',
-      Installer: activeInstaller || '', ScannedAt: new Date().toISOString(),
-      // Off the job and into the van, not magically back onto the shelf. It gets to
-      // the shelf when someone unloads, which is a separate scan at the shop.
-      FromLocation: 'job', ToLocation: vanKey(),
-      QboStatus: 'cancelled',
-      Notes: label ? ('No-quote job: ' + label) : ''
-    });
-    jobPulls.push({ spId: item.id, model: prod.model, name: prod.name, qty: -qty, type: 'return', installer: activeInstaller, at: new Date().toISOString(), qboStatus: 'cancelled' });
-
-    // Put it back on the picking list -- but only by however much actually came off the
-    // line. Returning an extra must not make the quoted line look unfulfilled.
-    const line = jobLines.find(l => sameModel(l.model, prod.model));
-    if (line && lineQtyReturned > 0) {
-      line.pulled = Math.max(0, line.pulled - lineQtyReturned);
-      await updateItem(LIST.lines, line.spId, { QtyPulled: String(line.pulled), LineStatus: line.pulled >= line.quoted ? 'complete' : (line.pulled > 0 ? 'partial' : 'outstanding') });
-    }
-
-    toast('✓ Returned ' + (prod.model || prod.barcode) + ' ×' + qty);
-    renderScan();
-  } catch (e) { toast(e.message, true); }
+function tapLine(i) {
+  if (askingSomething()) { alarmSound(); toast('⚠ Answer the question on screen first', true); return; }
+  const l = jobLines[i], qty = l && readQty();
+  if (!qty) return;
+  const known = productByModel(l.model);
+  recordPull({ barcode: '', model: l.model, name: l.name || (known ? known.name : ''), cost: known ? known.cost : 0 }, qty, document.getElementById('scanType').value);
+  document.getElementById('scanBox').focus();
 }
 
-async function recordPull(prod, qty, type) {
+// Quantity and RMA never carry to the next scan, and neither does warranty.
+function afterScan() {
+  document.getElementById('scanQty').value = 1;
+  document.getElementById('rmaNum').value = '';
+  const sel = document.getElementById('scanType');
+  if (sel.value === 'warranty') sel.value = activeJob ? 'job' : 'noquote';
+  renderTypeNote();
+  refreshScreen();
+}
+
+function addRows(list) {
+  const key = currentKey(), rows = list.map(enqueue);
+  jobPulls.push(...rows.filter(r => r.jobKey === key));
+  return rows;
+}
+
+const NOT_BILLED = ['supplies', 'vanrestock', 'warranty', 'vanreturn'];
+function pullFields(prod, o) {
+  return {
+    Title: prod.model || prod.barcode || '(no model)',
+    JobKey: (o.type === 'supplies' || o.type === 'vanrestock') ? '' : o.key,
+    PullType: o.type,
+    Barcode: prod.barcode || '', Model: prod.model || '', ProductName: prod.name || '',
+    Qty: String(o.qty), UnitCost: String(prod.cost || 0), UnitPrice: String(o.price || 0),
+    Installer: o.installer || activeInstaller || '', ScannedAt: o.at || new Date().toISOString(),
+    FromLocation: o.from, ToLocation: o.to,
+    // The QuickBooks sync owns this from here on. It bills what is left of each pull once
+    // its Reverses rows come off, and must never post a row that has QboInvoiceLineId.
+    QboStatus: NOT_BILLED.includes(o.type) ? 'skipped' : 'pending',
+    Notes: o.notes || ''
+  };
+}
+
+// Takes from this installer's van first, then the shelf, and only as many as are aboard.
+function bySource(seg, model) {
+  const v = vanLoadedFor === activeInstaller ? vanStock.find(x => sameModel(x.model, model)) : null;
+  const n = Math.min(seg.qty, v ? Math.max(0, v.qty) : 0), out = [];
+  if (n > 0) { out.push({ ...seg, qty: n, from: vanKey() }); v.qty -= n; vanHeld.push([v, n]); }
+  if (seg.qty > n) out.push({ ...seg, qty: seg.qty - n, from: 'warehouse' });
+  return out;
+}
+
+function recordPull(prod, qty, type) {
   if (scanDir === 'in') return recordReturn(prod, qty);
   // Match against the estimate. Anything not on it is an extra -- detected, never
   // asked. The tech does not have to judge whether something was quoted.
@@ -892,69 +1377,152 @@ async function recordPull(prod, qty, type) {
   // without asking again.
   const forcedExtra = type === 'extraForced';
   if (forcedExtra) type = 'job';
+  const key = currentKey();
+  if (!key) { alarmSound(); toast('⚠ Not recorded — open a job first', true); return; }
 
   let line = null;
-  if (type === 'job' && activeJob && !forcedExtra) {
+  if (type === 'job' && !forcedExtra) {
     line = jobLines.find(l => sameModel(l.model, prod.model));
 
     // No exact match. Punctuation drift is common -- "AN220RT" against "AN-220-RT" --
     // but stripping punctuation automatically would also merge "AC-BT-10KUHD .3M" with
-    // "...3M", a 0.3m and a 3m cable. So offer it as a question, never a guess.
-    if (!line) {
+    // "...3M", a 0.3m and a 3m cable. So offer it as a question, never a guess -- and not
+    // even a question when D-Tools has both, because then they really are two products.
+    if (!line && prod.model && !(checkCatalog && checkCatalog.set.has(prod.model.toLowerCase()))) {
       const loose = jobLines.find(l => looseModel(l.model) === looseModel(prod.model));
       if (loose) { askLink(prod, qty, type, loose); return; }
     }
   }
-  const pullType = (type === 'job' && activeJob && !line) ? 'extra' : type;
 
-  const fields = {
-    Title: prod.model || prod.barcode,
-    JobKey: (pullType === 'noquote') ? noQuoteKey() : (((type === 'job' || pullType === 'extra') && activeJob) ? (activeJob.estimateId || activeJob.number) : ''),
-    PullType: pullType,
-    Barcode: prod.barcode,
-    Model: prod.model,
-    ProductName: prod.name,
-    Qty: String(qty),
-    UnitCost: String(prod.cost || 0),
-    UnitPrice: String(line ? line.price : 0),
-    Installer: activeInstaller || '',
-    ScannedAt: new Date().toISOString(),
-    // If this installer is already carrying the item, it comes off the van rather than
-    // the shelf. Otherwise van stock would only ever grow: things go on when returned
-    // and never come off when used.
-    FromLocation: (type !== 'vanrestock' && vanHas(prod.model)) ? vanKey() : 'warehouse',
-    ToLocation: type === 'vanrestock' ? vanKey() : 'job',
-    // Nothing has been sent to QuickBooks yet. The sync sets QboInvoiceLineId once
-    // posted, and must never post a row that already has one.
-    QboStatus: (pullType === 'supplies' || pullType === 'vanrestock' || pullType === 'warranty') ? 'skipped' : 'pending',
-    // No-quote work is billable -- it just has no customer attached yet. The label is
-    // whatever the tech could tell us: a client, or a show-home address.
-    Notes: (pullType === 'noquote' && noQuoteLabel) ? ('No-quote job: ' + noQuoteLabel) : ''
-  };
+  const segs = type === 'job' ? allocate(line, qty, line ? line.pulled : 0) : [{ qty, price: 0, type }];
+  vanHeld = [];
+  const parts = segs.flatMap(s => type === 'vanrestock' ? [{ ...s, from: 'warehouse' }] : bySource(s, prod.model));
+  // bySource only plans; enqueue is what moves the van count.
+  for (const [v, n] of vanHeld) v.qty += n;
 
-  // Warranty stock goes out and a replacement is owed back. Without an RMA on the row
-  // there is nothing to chase when it never turns up.
-  if (pullType === 'warranty') {
-    fields.RmaNumber = (document.getElementById('rmaNum').value || '').trim();
-    fields.RmaStatus = 'open';
+  const rows = addRows(parts.map(s => {
+    const f = pullFields(prod, { ...s, key, to: s.type === 'vanrestock' ? vanKey() : 'job',
+      // No-quote work is billable -- it just has no customer attached yet. The label is
+      // whatever the tech could tell us: a client, or a show-home address.
+      notes: noQuoteLabel ? 'No-quote job: ' + noQuoteLabel : '' });
+    // Warranty stock goes out and a replacement is owed back. Without an RMA on the row
+    // there is nothing to chase when it never turns up.
+    if (s.type === 'warranty') { f.RmaNumber = document.getElementById('rmaNum').value.trim(); f.RmaStatus = 'open'; }
+    return f;
+  }));
+
+  const extra = segs.filter(s => s.type === 'extra').reduce((n, s) => n + s.qty, 0), label = prod.model || prod.barcode;
+  afterScan();
+  if (extra && line) scanResult(true, label + ' ×' + qty + ': ' + extra + ' over the quote', 'Recorded. The ' + extra + ' over is an extra and will show in Loose ends.', rows);
+  else if (extra) scanResult(true, label + ' ×' + qty + ' is not on this estimate', 'Recorded as an extra.', rows);
+  else scanResult(false, '✓ ' + label + ' ×' + qty, line ? line.pulled + ' of ' + line.quoted + ' pulled' : type, rows);
+}
+
+/* Bringing stock back.
+
+   Each return names the pull it takes back, so what is left of every pull is exact, a
+   return after invoicing is simply a credit for the sync to raise, and nothing already
+   recorded is altered.
+
+   Extras go back first: they are the "just in case" items, and they are what actually
+   comes back. Within each group, newest first. */
+function recordReturn(prod, qty) {
+  const key = currentKey(), left = remaining(jobPulls), label = prod.model || prod.barcode;
+  const out = jobPulls.filter(p => !isReversal(p) && sameProduct(p, prod) && (left.get(p.id) || 0) > 0)
+    .sort((a, b) => (a.type === 'extra' ? 0 : 1) - (b.type === 'extra' ? 0 : 1) || String(b.at).localeCompare(String(a.at)));
+  const available = out.reduce((n, p) => n + left.get(p.id), 0);
+  if (available <= 0) { scanResult(true, 'Not recorded: ' + label + ' was not taken out on this job'); return; }
+  const asked = qty;
+  qty = Math.min(qty, available);
+
+  let togo = qty;
+  const list = [];
+  for (const p of out) {
+    if (togo <= 0) break;
+    const take = Math.min(left.get(p.id), togo);
+    togo -= take;
+    list.push({
+      Title: label + ' (return)', JobKey: key, PullType: 'return', Reverses: p.id,
+      Barcode: p.barcode || prod.barcode || '', Model: p.model, ProductName: p.name || prod.name || '',
+      Qty: String(-take), UnitCost: String(p.cost || 0), UnitPrice: String(p.price || 0),
+      Installer: activeInstaller || '', ScannedAt: new Date().toISOString(),
+      // Off the job and into the van, not magically back onto the shelf. It gets to
+      // the shelf when someone unloads, which is a separate scan at the shop.
+      FromLocation: 'job', ToLocation: vanKey(),
+      QboStatus: p.qboStatus === 'skipped' ? 'skipped' : 'pending',
+      Notes: noQuoteLabel ? 'No-quote job: ' + noQuoteLabel : ''
+    });
   }
+  const rows = addRows(list);
+  afterScan();
+  if (asked > qty) scanResult(true, 'Returned ' + label + ' ×' + qty + ', not ' + asked, 'Only ' + qty + ' went out on this job.', rows);
+  else scanResult(false, '✓ Returned ' + label + ' ×' + qty, 'Now on your van. Unload it on the Van tab.', rows);
+}
 
-  try {
-    const item = await createItem(LIST.pulls, fields);
-    jobPulls.push({ spId: item.id, model: prod.model, name: prod.name, qty, type: pullType, installer: activeInstaller, at: fields.ScannedAt, qboStatus: fields.QboStatus, qboLineId: '' });
+/* Undo is for a mistake: the product goes back to where it came from, not onto the van. */
+function canUndo(p, left) {
+  if (p.type === 'undo' || p.qboStatus === 'cancelled' || !(left.get(p.id))) return false;
+  return Date.now() - new Date(p.at || 0).getTime() < DAY;
+}
+function undoFields(p, n, notes) {
+  return {
+    Title: (p.model || p.barcode) + ' (undo)', JobKey: p.jobKey, PullType: 'undo', Reverses: p.id,
+    Barcode: p.barcode, Model: p.model, ProductName: p.name, Qty: String(-n), UnitCost: String(p.cost || 0), UnitPrice: String(p.price || 0),
+    Installer: p.installer || activeInstaller || '', ScannedAt: new Date().toISOString(),
+    FromLocation: p.to, ToLocation: p.from,
+    QboStatus: p.qboStatus === 'skipped' ? 'skipped' : 'pending', Notes: notes || ''
+  };
+}
+function undoOne(p) {
+  const all = [...new Map(jobPulls.concat(sessionRows).map(r => [r.id, r])).values()];
+  const n = remaining(all).get(p.id);
+  if (!n) return false;
+  const it = outbox.get(p.id);
+  if (it && it.tries === 0 && !all.some(r => r.reverses === p.id)) {
+    // Never sent, so there is nothing to reverse: it just did not happen.
+    outbox.delete(p.id);
+    try { localStorage.removeItem(OUT_PREFIX + p.id); } catch (e) {}
+    sessionRows = sessionRows.filter(r => r.id !== p.id);
+    jobPulls = jobPulls.filter(r => r.id !== p.id);
+    applyVan({ ...p.fields, FromLocation: p.to, ToLocation: p.from });
+  } else addRows([undoFields(p, n, '')]);
+  return true;
+}
+function undoRow(id) {
+  const p = jobPulls.find(r => r.id === id);
+  if (!p) return;
+  if (!confirm('Undo ' + (p.model || p.barcode) + ' ×' + Math.abs(p.qty) + '?\n\nUse this for a mistake. If the product was really taken and is coming back, use Bringing back instead.')) return;
+  if (undoOne(p)) { refreshScreen(); scanResult(false, '✓ Undone: ' + (p.model || p.barcode)); }
+  renderAlarm();
+}
+function undoLast() {
+  const rows = lastScan;
+  if (!rows.length) return;
+  const n = rows.filter(undoOne).length;
+  refreshScreen();
+  if (n) scanResult(false, '✓ Undone: ' + (rows[0].model || rows[0].barcode));
+  renderAlarm();
+  document.getElementById('scanBox').focus();
+}
 
-    if (line) {
-      line.pulled += qty;
-      await updateItem(LIST.lines, line.spId, { QtyPulled: String(line.pulled), LineStatus: line.pulled >= line.quoted ? 'complete' : 'partial' });
-      const over = line.pulled > line.quoted;
-      toast((over ? '⚠ over quoted — ' : '✓ ') + prod.model + ' ×' + qty, over);
-    } else if (pullType === 'extra') {
-      toast('⚠ "' + (prod.model || prod.barcode) + '" is not on this estimate — recorded as an extra', true);
-    } else {
-      toast('✓ ' + (prod.model || prod.barcode) + ' ×' + qty + ' — ' + pullType);
-    }
-    renderScan();
-  } catch (e) { toast(e.message, true); }
+/* ---------- one barcode, two products ---------- */
+
+let pendingPick = null;
+function askPick(choices, qty, type) {
+  pendingPick = { choices, qty, type };
+  document.getElementById('pickBtns').innerHTML = choices.map((c, i) =>
+    '<button class="btn btn-ghost btn-wide" style="margin-bottom:8px;text-align:left" onclick="pickDone(' + i + ')"><span class="mono">' + esc(c.model || '(no model)') + '</span><br><span style="font-weight:400;font-size:12.5px">' + esc(c.name) + '</span></button>').join('');
+  document.getElementById('modalPick').classList.add('show');
+  document.getElementById('scanBox').blur();
+  alarmSound();
+}
+function closePick() { pendingPick = null; document.getElementById('modalPick').classList.remove('show'); toast('Not recorded', true); document.getElementById('scanBox').focus(); }
+function pickDone(i) {
+  if (!pendingPick) return;
+  const { choices, qty, type } = pendingPick, p = choices[i];
+  pendingPick = null;
+  document.getElementById('modalPick').classList.remove('show');
+  if (!p.model || looksLikeBarcode(p.model)) promptUnknown(p.barcode, qty, type, p); else recordPull(p, qty, type);
 }
 
 /* ---------- job labels ----------
@@ -1018,13 +1586,13 @@ async function printJobLabel() {
 // Scanning a job label opens that job instead of looking for a product.
 async function handleJobLabel(code) {
   const number = code.slice(JOB_PREFIX.length).trim();
-  if (jobs.length === 0) await loadJobs();
-  const j = jobs.find(x => String(x.number).trim().toLowerCase() === number.toLowerCase());
-  if (!j) { toast('⚠ No open job for label ' + number, true); return; }
+  const find = () => jobs.find(x => String(x.number).trim().toLowerCase() === number.toLowerCase());
+  // An estimate pushed since this page loaded is not in the list yet.
+  if (!find()) { try { await loadJobs(); } catch (e) { alarmSound(); toast('Could not load jobs: ' + e.message, true); return; } }
+  const j = find();
+  if (!j) { alarmSound(); toast('⚠ No open job for label ' + number, true); return; }
   if (activeJob && String(activeJob.spId) === String(j.spId)) { toast('Already on ' + number); return; }
-  noQuoteLabel = null;
-  await openJob(j.spId);
-  toast('✓ ' + number + ' — ' + j.customer);
+  if (await openJob(j.spId)) { okSound(); toast('✓ ' + number + ' — ' + j.customer); }
 }
 
 /* ---------- phone camera scanner ----------
@@ -1068,7 +1636,7 @@ async function openCamera(target) {
       () => {}   // per-frame misses are normal, ignore them
     );
     document.getElementById('cam-status').textContent =
-      (scanDir === 'in' ? 'Bringing back — ' : '') + 'point the camera at a barcode';
+      (camTarget === 'scan' && scanDir === 'in' ? 'Bringing back — ' : '') + 'point the camera at a barcode';
   } catch (e) {
     document.getElementById('cam-status').textContent = 'Camera error: ' + (e && e.message ? e.message : e);
   }
@@ -1090,7 +1658,9 @@ async function onCamScan(decodedText) {
   const bc = String(decodedText || '').trim();
   if (!bc) return;
   // Same paths as the hardware scanner, so behaviour matches whichever is used.
-  if (camTarget === 'van') await unloadFromVan(bc);
+  if (camTarget === 'check') checkScan(bc);
+  else if (camTarget === 'van') unloadFromVan(bc);
+  else if (camTarget === 'label') await handleJobLabel(bc.toUpperCase().startsWith(JOB_PREFIX) ? bc : JOB_PREFIX + bc);
   else await handleScan(bc);
 }
 
@@ -1105,27 +1675,30 @@ function askLink(prod, qty, type, line) {
     'The estimate has <b>' + esc(line.model) + '</b>' + (line.name ? ' — ' + esc(line.name) : '') + '.<br><br>' +
     'Same product, written differently?';
   document.getElementById('modalLink').classList.add('show');
+  document.getElementById('scanBox').blur();
+  alarmSound();
 }
 
 function closeLink() { document.getElementById('modalLink').classList.remove('show'); pendingLink = null; document.getElementById('scanBox').focus(); }
 
 async function linkYes() {
   if (!pendingLink) return;
-  const { prod, qty, type, line } = pendingLink;
-  try {
-    if (prod.spId) await updateItem(LIST.products, prod.spId, { Model: line.model });
-    prod.model = line.model;
-    for (const k in products) if (products[k].spId === prod.spId) products[k].model = line.model;
-    closeLink();
-    await recordPull(prod, qty, type);
-  } catch (e) { toast(e.message, true); }
+  const { prod, qty, type, line } = pendingLink, was = prod.model;
+  closeLink();
+  // Record first. Correcting the shared product list can fail without costing the scan.
+  for (const k in products) if (products[k] === prod || (prod.spId && products[k].spId === prod.spId)) products[k].model = line.model;
+  prod.model = line.model;
+  recordPull(prod, qty, type);
+  if (!prod.spId) return;
+  try { await updateItem(LIST.products, prod.spId, { Model: line.model }); }
+  catch (e) { toast('Scan recorded, but the product list still says ' + was + ': ' + e.message, true); }
 }
 
-async function linkNo() {
+function linkNo() {
   if (!pendingLink) return;
   const { prod, qty } = pendingLink;
   closeLink();
-  await recordPull(prod, qty, 'extraForced');
+  recordPull(prod, qty, 'extraForced');
 }
 
 // Loose comparison, used ONLY to offer a suggestion a human then confirms.
@@ -1137,6 +1710,19 @@ function looseModel(s) { return String(s || '').replace(/[^A-Za-z0-9]/g, '').toU
 // was scanned into the model field. Treat it as unresolved so the row self-heals.
 function looksLikeBarcode(s) { return /^\d{8,}$/.test(String(s || '').trim()); }
 
+// Every model this device has any reason to believe in, for the type-ahead and for
+// catching a typo before it becomes a product QuickBooks has never heard of.
+function knownModels() {
+  const m = new Map();
+  for (const l of jobLines) m.set(l.model.toLowerCase(), l.model);
+  for (const r of productRows) if (r.model && !looksLikeBarcode(r.model)) m.set(r.model.toLowerCase(), r.model);
+  if (checkCatalog) for (const x of checkCatalog.models) m.set(x.toLowerCase(), x);
+  return m;
+}
+function fillModelList() {
+  document.getElementById('modelList').innerHTML = [...knownModels().values()].sort().map(m => '<option value="' + esc(m) + '">').join('');
+}
+
 function promptUnknown(barcode, qty, type, existing) {
   pendingScan = { barcode, qty, type, existing: existing || null };
   document.getElementById('ukBarcode').value = barcode;
@@ -1144,6 +1730,7 @@ function promptUnknown(barcode, qty, type, existing) {
   document.getElementById('ukModel').value = (prior && !looksLikeBarcode(prior)) ? prior : '';
   document.getElementById('ukName').value = existing ? existing.name : '';
   document.getElementById('ukCost').value = existing ? (existing.cost || '') : '';
+  fillModelList();
 
   // The likeliest answer is a line on the job in front of them. Offer those as taps
   // so nobody has to type a model with a scanner in their hand.
@@ -1154,8 +1741,11 @@ function promptUnknown(barcode, qty, type, existing) {
         '<button class="btn btn-ghost btn-sm" style="margin:0 6px 6px 0" onclick="ukPick(' +
         JSON.stringify(l.model).replace(/"/g, '&quot;') + ')">' + esc(l.model) + '</button>').join('')
     : '';
+  // Something coming back has to be identified; something leaving must be recorded regardless.
+  document.getElementById('btnUkLater').style.display = scanDir === 'in' ? 'none' : '';
 
   document.getElementById('modalUnknown').classList.add('show');
+  alarmSound();
   setTimeout(() => document.getElementById('ukModel').focus(), 60);
 }
 
@@ -1165,36 +1755,77 @@ function ukPick(model) {
   if (l && l.name && !document.getElementById('ukName').value) document.getElementById('ukName').value = l.name;
 }
 
-function closeUnknown() {
+document.getElementById('ukModel').addEventListener('keydown', e => {
+  if (e.key !== 'Enter') return;
+  e.preventDefault();
+  if (looksLikeBarcode(e.target.value) || lookup(e.target.value)) {
+    e.target.value = '';
+    alarmSound(); toast('⚠ Finish this item first — that scan was not recorded', true);
+  }
+});
+
+function hideUnknown() {
   document.getElementById('modalUnknown').classList.remove('show');
   pendingScan = null;
   document.getElementById('scanBox').focus();
 }
-
-async function saveUnknown() {
+function closeUnknown() {
   if (!pendingScan) return;
-  const model = document.getElementById('ukModel').value.trim();
-  if (!model) { toast('A D-Tools model is required', true); return; }
-  if (model === pendingScan.barcode || looksLikeBarcode(model)) {
+  hideUnknown();
+  scanResult(true, 'Not recorded', 'You cancelled. If the product is leaving, scan it again.');
+}
+
+// It is going out the door either way, so it gets recorded either way.
+function unknownLater() {
+  if (!pendingScan) return;
+  const { barcode, qty, existing } = pendingScan, note = document.getElementById('ukModel').value.trim() || document.getElementById('ukName').value.trim();
+  hideUnknown();
+  const rows = addRows([pullFields({ barcode, model: '', name: note || (existing ? existing.name : ''), cost: existing ? existing.cost : 0 },
+    { type: 'unknown', key: currentKey(), qty, from: 'warehouse', to: 'job', notes: noQuoteLabel ? 'No-quote job: ' + noQuoteLabel : '' })]);
+  afterScan();
+  scanResult(true, 'Recorded as unidentified', 'It will wait in Loose ends until someone says what it is.', rows);
+}
+
+let savingUnknown = false;
+async function saveUnknown() {
+  if (!pendingScan || savingUnknown) return;
+  const typed = document.getElementById('ukModel').value.trim();
+  if (!typed) { toast('A D-Tools model is required', true); return; }
+  if (typed.toLowerCase() === pendingScan.barcode.toLowerCase() || looksLikeBarcode(typed)) {
     toast('That is the barcode, not the model — type or tap the D-Tools model', true);
     return;
   }
+  const known = knownModels().get(typed.toLowerCase());
+  if (!known && !confirm('"' + typed + '" is not a model this device knows.\n\nA typo here means it can never be invoiced. Is it spelled exactly as in D-Tools?')) return;
+  const model = known || typed;
   const name = document.getElementById('ukName').value.trim();
-  const cost = parseFloat(document.getElementById('ukCost').value) || 0;
+  const costText = document.getElementById('ukCost').value.trim(), cost = parseFloat(costText) || 0;
   const { barcode, qty, type, existing } = pendingScan;
 
+  savingUnknown = true;
   try {
     // Written back to the shared ProductLookup, so v4 benefits from the fix too.
+    let spId = existing ? existing.spId : null;
     if (existing) {
-      await updateItem(LIST.products, existing.spId, { Model: model, ProductName: name || existing.name, UnitCost: String(cost) });
+      const f = { Model: model, ProductName: name || existing.name };
+      if (costText) f.UnitCost = String(cost);      // blank means "not told", never "free"
+      await updateItem(LIST.products, spId, f);
     } else {
-      await createItem(LIST.products, { Title: model, Barcode: barcode, ProductName: name, Model: model, UnitCost: String(cost) });
+      const made = await createItem(LIST.products, { Title: model, Barcode: barcode, ProductName: name, Model: model, UnitCost: String(cost) });
+      spId = made ? made.id : null;
     }
-    const prod = { barcode, name, model, cost, spId: existing ? existing.spId : null };
+    const prod = { barcode, name: name || (existing ? existing.name : ''), model, mfrSku: existing ? existing.mfrSku : '', cost: costText ? cost : (existing ? existing.cost : 0), spId };
+    if (existing) { for (const k in products) if (products[k].spId === spId) products[k] = { ...products[k], model, name: prod.name, cost: prod.cost }; }
     products[barcode.toLowerCase()] = prod;
-    closeUnknown();
-    await recordPull(prod, qty, type);
-  } catch (e) { toast(e.message, true); }
+    const pr = productRows.find(r => r.codes.includes(barcode.toLowerCase()));
+    if (pr) pr.model = model; else productRows.push({ codes: [barcode.toLowerCase()], model, name, mfrSku: '' });
+    buildZeroIndex();
+    hideUnknown();
+    recordPull(prod, qty, type);
+  } catch (e) {
+    alarmSound();
+    toast('Product not saved: ' + e.message + ' — use "Record it, sort out later"', true);
+  } finally { savingUnknown = false; }
 }
 
 /* ---------- staging ---------- */
@@ -1219,6 +1850,8 @@ async function saveNewJob() {
   const customer = document.getElementById('njCustomer').value.trim();
   if (!number || !customer) { toast('Estimate number and customer are both required', true); return; }
   try {
+    await loadJobs();
+    if (jobs.some(j => String(j.number).trim().toLowerCase() === number.toLowerCase())) { toast('Job ' + number + ' already exists', true); return; }
     await createItem(LIST.jobs, { Title: number + ' — ' + customer, EstimateNumber: number, EstimateId: number, CustomerName: customer, JobStatus: 'open' });
     closeNewJob();
     document.getElementById('njNumber').value = ''; document.getElementById('njCustomer').value = '';
@@ -1237,17 +1870,9 @@ async function saveNewJob() {
 
      on van = sum(qty where ToLocation = van) - sum(qty where FromLocation = van)   */
 
-let vanStock = [];
+let vanStock = [], vanLoadedFor = null, vanHeld = [];
 
 function vanKey(who) { return 'van-' + (who || activeInstaller || ''); }
-
-// Is this installer carrying one? Reads the cached van list, so it only knows what was
-// loaded on the Van tab -- a miss just sources the pull from the warehouse, which is
-// the safe direction to be wrong in.
-function vanHas(model) {
-  const v = vanStock.find(x => sameModel(x.model, model));
-  return !!(v && v.qty > 0);
-}
 
 function computeVan(rows, van) {
   const acc = {};
@@ -1261,32 +1886,50 @@ function computeVan(rows, van) {
       acc[model].qty += q;
       const at = f.ScannedAt || '';
       if (at && (!acc[model].since || at < acc[model].since)) acc[model].since = at;
-    } else if (f.FromLocation === van) {
-      acc[model].qty -= q;
     }
+    if (f.FromLocation === van) acc[model].qty -= q;
   }
   return Object.values(acc).filter(v => v.qty > 0).sort((a, b) => a.model.localeCompare(b.model));
+}
+
+// Keeps the van count right between loads, as scans are made.
+function applyVan(f) {
+  if (vanLoadedFor !== activeInstaller || f.Installer !== activeInstaller) return;
+  const van = vanKey(), n = Math.abs(parseFloat(f.Qty) || 0), model = f.Model || f.Barcode || '';
+  const d = (f.ToLocation === van ? n : 0) - (f.FromLocation === van ? n : 0);
+  if (!d || !model) return;
+  let v = vanStock.find(x => sameModel(x.model, model));
+  if (!v) { v = { model, name: f.ProductName || '', qty: 0, since: f.ScannedAt }; vanStock.push(v); }
+  v.qty += d;
+}
+
+async function fetchVan() {
+  const who = activeInstaller;
+  if (!who) return;
+  const items = await getItemsOrFallback(LIST.pulls, "fields/Installer eq '" + odata(who) + "'");
+  if (who !== activeInstaller) return;
+  const rows = mergeRows(items.map(i => pullFrom(i.fields || {}, i.id)), r => r.installer === who);
+  vanStock = computeVan(rows.map(r => r.fields).filter(f => f.Installer === who), vanKey(who));
+  vanLoadedFor = who;
 }
 
 async function loadVan() {
   const el = document.getElementById('vanList');
   document.getElementById('vanTitle').textContent = (activeInstaller || 'Van') + '’s van';
   el.innerHTML = '<div class="empty">Loading…</div>';
-  try {
-    const van = vanKey();
-    const items = await getItemsOrFallback(LIST.pulls,
-      "fields/Installer eq '" + String(activeInstaller || '').replace(/'/g, "''") + "'");
-    vanStock = computeVan(items.map(i => i.fields || {}), van);
+  try { await fetchVan(); renderVan(); }
+  catch (e) { el.innerHTML = '<div class="empty">' + esc(e.message) + '</div>'; }
+}
 
-    const total = vanStock.reduce((n, v) => n + v.qty, 0);
-    document.getElementById('vanSummary').textContent = vanStock.length
-      ? vanStock.length + ' item' + (vanStock.length === 1 ? '' : 's') + ', ' + total + ' pieces' : '';
-
-    if (!vanStock.length) { el.innerHTML = '<div class="empty">Nothing on board. Everything is back on the shelf.</div>'; return; }
-    el.innerHTML = '<table class="keep-cols"><thead><tr><th>Model</th><th>Description</th><th>Qty</th><th>Aboard</th></tr></thead><tbody>' +
-      vanStock.map(v => '<tr><td class="mono">' + esc(v.model) + '</td><td>' + esc(v.name) + '</td><td class="mono">' + v.qty +
-        '</td><td>' + ageTag(ageDays(v.since)) + '</td></tr>').join('') + '</tbody></table>';
-  } catch (e) { el.innerHTML = '<div class="empty">' + esc(e.message) + '</div>'; }
+function renderVan() {
+  const el = document.getElementById('vanList'), list = vanStock.filter(v => v.qty > 0);
+  const total = list.reduce((n, v) => n + v.qty, 0);
+  document.getElementById('vanSummary').textContent = list.length
+    ? list.length + ' item' + (list.length === 1 ? '' : 's') + ', ' + total + ' pieces' : '';
+  if (!list.length) { el.innerHTML = '<div class="empty">Nothing on board. Everything is back on the shelf.</div>'; return; }
+  el.innerHTML = '<table class="keep-cols"><thead><tr><th>Model</th><th>Description</th><th>Qty</th><th>Aboard</th></tr></thead><tbody>' +
+    list.map(v => '<tr><td class="mono">' + esc(v.model) + '</td><td>' + esc(v.name) + '</td><td class="mono">' + v.qty +
+      '</td><td>' + ageTag(ageDays(v.since)) + '</td></tr>').join('') + '</tbody></table>';
 }
 
 document.getElementById('vanBox').addEventListener('keydown', async e => {
@@ -1294,32 +1937,22 @@ document.getElementById('vanBox').addEventListener('keydown', async e => {
   e.preventDefault();
   const bc = e.target.value.trim();
   e.target.value = '';
-  if (bc) await unloadFromVan(bc);
+  if (bc) unloadFromVan(bc);
 });
 
 // Van -> warehouse. A transfer between two places you already own, so nothing is
 // reported to QuickBooks.
-async function unloadFromVan(barcode, qty) {
-  const p = lookup(barcode);
-  if (!p || !p.model) { toast('⚠ Barcode not recognised — scan it out on a job first', true); return; }
-  const van = vanKey();
-  const held = vanStock.find(v => sameModel(v.model, p.model));
-  if (!held || held.qty <= 0) { toast('⚠ "' + p.model + '" is not showing on your van', true); return; }
-  const n = Math.min(qty || 1, held.qty);
-
-  try {
-    await createItem(LIST.pulls, {
-      Title: p.model + ' (unload)',
-      JobKey: '', PullType: 'vanreturn', Barcode: p.barcode, Model: p.model,
-      ProductName: p.name, Qty: String(n), UnitCost: String(p.cost || 0), UnitPrice: '0',
-      Installer: activeInstaller || '', ScannedAt: new Date().toISOString(),
-      FromLocation: van, ToLocation: 'warehouse',
-      QboStatus: 'skipped'
-    });
-    held.qty -= n;
-    toast('✓ ' + p.model + ' ×' + n + ' back on the shelf');
-    loadVan();
-  } catch (e) { toast(e.message, true); }
+function unloadFromVan(barcode, qty) {
+  if (vanLoadedFor !== activeInstaller) { alarmSound(); toast('⚠ Your van list has not loaded — press Refresh', true); return; }
+  let p = lookup(barcode);
+  if (p && p.choices) p = p.choices.find(c => vanStock.some(v => v.qty > 0 && sameModel(v.model, c.model))) || null;
+  const held = vanStock.find(v => v.qty > 0 && (p && p.model ? sameModel(v.model, p.model) : v.model === barcode));
+  if (!held) { alarmSound(); toast('⚠ "' + ((p && p.model) || barcode) + '" is not showing on your van', true); return; }
+  const n = Math.min(qty || 1, held.qty), prod = p && p.model ? p : { barcode, model: '', name: held.name, cost: 0 };
+  enqueue({ ...pullFields(prod, { type: 'vanreturn', key: '', qty: n, from: vanKey(), to: 'warehouse' }), Title: held.model + ' (unload)' });
+  okSound();
+  toast('✓ ' + held.model + ' ×' + n + ' back on the shelf');
+  renderVan();
 }
 
 /* ---------- loose ends ----------
@@ -1336,34 +1969,37 @@ function ageTag(d) {
   return '<span class="tag ' + cls + '">' + (d === 0 ? 'today' : d + 'd') + '</span>';
 }
 
+let excRows = [];
 async function loadExceptions() {
   const el = document.getElementById('excBody');
   el.innerHTML = '<div class="empty">Loading…</div>';
   try {
-    // Only three pull types can ever be a loose end, and they are a small slice of the
-    // list -- most rows are ordinary job pulls. Filtering server-side keeps this to one
+    // Only these types can be a loose end, or take one away, and they are a small slice of
+    // the list -- most rows are ordinary job pulls. Filtering server-side keeps this to one
     // request no matter how big FulfillPulls gets. Needs PullType indexed.
-    const excTypes = "fields/PullType eq 'noquote' or fields/PullType eq 'extra' or fields/PullType eq 'warranty'";
+    const types = ['noquote', 'extra', 'warranty', 'unknown', 'return', 'undo'];
     const [pullItems, jobItems, coItems] = await Promise.all([
-      getItemsOrFallback(LIST.pulls, excTypes),
+      getItemsOrFallback(LIST.pulls, types.map(t => "fields/PullType eq '" + t + "'").join(' or ')),
       getItems(LIST.jobs),
       // The Change Order Tracker may not be reachable for every user; a failure here
       // must not take out the rest of the view.
       getItems(LIST.co).catch(() => [])
     ]);
     const cos = coItems.map(i => ({ spId: i.id, ...(i.fields || {}) }));
-    const pulls = pullItems.map(i => ({ spId: i.id, ...(i.fields || {}) }));
     const jobRows = jobItems.map(i => ({ spId: i.id, ...(i.fields || {}) }));
+    excRows = mergeRows(pullItems.map(i => pullFrom(i.fields || {}, i.id)));
+    const left = remaining(excRows);
+    excRows.forEach(p => p.left = left.get(p.id) || 0);
+    const jobName = k => { const j = jobRows.find(x => (x.EstimateId || x.EstimateNumber) === k); return j ? j.EstimateNumber + ' ' + (j.CustomerName || '') : (k || '—').replace(/^NOQ:/, ''); };
 
-    const live = p => p.QboStatus !== 'cancelled' && p.PullType !== 'return' && !p.Reviewed;
-
+    const open = t => excRows.filter(p => p.type === t && p.left > 0 && !p.fields.Reviewed);
+    const unknown = open('unknown');
     // Out on a service call with nothing to bill it to.
-    const noQuote = pulls.filter(p => live(p) && p.PullType === 'noquote');
+    const noQuote = open('noquote');
     // Pulled against a job but never quoted -- a change order nobody raised.
-    const extras = pulls.filter(p => live(p) && p.PullType === 'extra');
+    const extras = open('extra');
     // Warranty stock the manufacturer still owes back.
-    const rmas = pulls.filter(p => p.PullType === 'warranty' && !p.Reviewed &&
-      (!p.RmaStatus || p.RmaStatus === 'open'));
+    const rmas = open('warranty').filter(p => !p.fields.RmaStatus || p.fields.RmaStatus === 'open');
     // Staged a fortnight ago and never collected.
     const stale = jobRows.filter(j => j.JobStatus === 'picked' && ageDays(j.PickedAt) >= 14);
 
@@ -1372,54 +2008,59 @@ async function loadExceptions() {
        Job cannot be the key -- the CO Tracker's Job is free text ("Job name / #") and
        v5 keys on estimate numbers. Barcode plus a few days either side is far more
        reliable, and the CO's own Job text is shown so a person can sanity-check the
-       pairing rather than trusting it silently. */
+       pairing rather than trusting it silently. Each change order accounts for one extra,
+       not for every extra with that barcode. */
     const coOut = cos.filter(c => c.Direction === 'Going In');
-    const matchesCo = p => coOut.some(c =>
-      c.Barcode && p.Barcode && String(c.Barcode).trim() === String(p.Barcode).trim() &&
-      Math.abs(new Date(c.DateCreated || 0) - new Date(p.ScannedAt || 0)) < 4 * DAY);
-
-    const extrasNoCo = extras.filter(p => !matchesCo(p));
+    const near = (c, p) => c.Barcode && p.barcode && String(c.Barcode).trim() === String(p.barcode).trim() &&
+      Math.abs(new Date(c.DateCreated || 0) - new Date(p.at || 0)) < 4 * DAY;
+    const used = new Set();
+    const extrasNoCo = extras.filter(p => {
+      const c = coOut.find(x => !used.has(x.spId) && near(x, p));
+      if (c) used.add(c.spId);
+      return !c;
+    });
 
     // The reverse gap, only visible because two independent records exist: material
     // reported on a change order that never left through the system. Inventory still
     // thinks you have it.
-    const pullByBarcode = pullItems.map(i => i.fields || {});
-    const coNoScan = coOut.filter(c => c.Status !== 'Processed' && c.Barcode && !pullByBarcode.some(p =>
-      String(p.Barcode || '').trim() === String(c.Barcode).trim() &&
-      Math.abs(new Date(c.DateCreated || 0) - new Date(p.ScannedAt || 0)) < 4 * DAY));
+    const coNoScan = coOut.filter(c => c.Status !== 'Processed' && c.Barcode && !excRows.some(p => !isReversal(p) && near(c, p)));
 
-    const total = noQuote.length + extrasNoCo.length + rmas.length + stale.length + coNoScan.length;
+    const total = unknown.length + noQuote.length + extrasNoCo.length + rmas.length + stale.length + coNoScan.length;
     const badge = document.getElementById('excCount');
     badge.textContent = total; badge.style.display = total ? 'inline-block' : 'none';
 
     if (!total) { el.innerHTML = '<div class="panel"><div class="empty">Nothing outstanding. Everything that left the building is accounted for.</div></div>'; return; }
 
     el.innerHTML =
+      section('Unidentified product', unknown,
+        'Left the building without anyone knowing what it was. It cannot be billed or taken off stock until it has a model.',
+        p => jobName(p.jobKey) + (p.name ? ' · ' + p.name : ''), 'Identify') +
       section('Out with no customer', noQuote,
-        'Service calls scanned against a name, not a QuickBooks customer. Until one is attached, none of this can be invoiced.',
-        p => (p.Notes || '').replace(/^No-quote job:\s*/, '') || '—') +
+        'Service calls scanned against a name, not a QuickBooks customer. Until it is moved to a job, none of this can be invoiced.',
+        p => jobName(p.jobKey), 'Move to job') +
       section('Extras with no change order', extrasNoCo,
-        'Scanned against a job but not on the estimate, and no matching entry in the Change Order Tracker. Each of these goes out unbilled unless a change order is raised.',
-        p => 'Job ' + (p.JobKey || '—')) +
+        'Scanned against a job but not covered by the estimate, and no matching entry in the Change Order Tracker. Each of these goes out unbilled unless a change order is raised.',
+        p => jobName(p.jobKey)) +
       coSection(coNoScan) +
       section('Open RMAs', rmas,
         'Warranty stock sent out and not yet replaced. The manufacturer owes you this.',
-        p => p.RmaNumber ? ('RMA ' + p.RmaNumber) : 'no RMA number') +
+        p => (p.fields.RmaNumber ? 'RMA ' + p.fields.RmaNumber : 'no RMA number') + ' · ' + jobName(p.jobKey)) +
       staleSection(stale);
   } catch (e) { el.innerHTML = '<div class="panel"><div class="empty">' + esc(e.message) + '</div></div>'; }
 }
 
-function section(title, rows, blurb, ctx) {
+function section(title, rows, blurb, ctx, fix) {
   if (!rows.length) return '';
   return '<div class="panel"><div class="panel-head"><span class="panel-title">' + esc(title) +
     '</span><span class="spacer"></span><span class="tag t-short">' + rows.length + '</span></div>' +
     '<p style="color:var(--text3);font-size:12.5px;margin-bottom:10px">' + esc(blurb) + '</p>' +
     '<table class="keep-cols"><tbody>' + rows.map(p =>
-      '<tr><td class="mono">' + esc(p.Model || p.Barcode || '—') + '</td>' +
+      '<tr><td class="mono">' + esc(p.model || p.barcode || '—') + '</td>' +
       '<td>' + esc(ctx(p)) + '</td>' +
-      '<td>×' + esc(p.Qty || '') + '</td>' +
-      '<td>' + esc(p.Installer || '') + ' ' + ageTag(ageDays(p.ScannedAt)) + '</td>' +
-      '<td style="text-align:right"><button class="btn btn-ghost btn-sm" onclick="markHandled(' + p.spId + ')">Handled</button></td></tr>'
+      '<td>×' + esc(p.left) + '</td>' +
+      '<td>' + esc(p.installer) + ' ' + ageTag(ageDays(p.at)) + '</td>' +
+      '<td style="text-align:right">' + (fix ? '<button class="btn btn-sm" onclick="openFix(\'' + esc(p.id) + '\')">' + fix + '</button> ' : '') +
+      '<button class="btn btn-ghost btn-sm" onclick="markHandled(\'' + esc(p.id) + '\')">Handled</button></td></tr>'
     ).join('') + '</tbody></table></div>';
 }
 
@@ -1450,12 +2091,79 @@ function staleSection(jobs) {
       '<td>' + ageTag(ageDays(j.PickedAt)) + '</td></tr>').join('') + '</tbody></table></div>';
 }
 
-async function markHandled(spId) {
+// Takes an item off the list, so it has to say why. The reason is what anyone reconciling
+// later has to go on.
+async function markHandled(id) {
+  const p = excRows.find(r => r.id === id);
+  if (!p) return;
+  if (!p.spId) { toast('Still saving — try again in a moment', true); return; }
+  const why = (prompt('How was this dealt with? (change order number, invoice number, or why it is not billable)') || '').trim();
+  if (!why) { toast('Left on the list', true); return; }
   try {
-    await updateItem(LIST.pulls, spId, { Reviewed: new Date().toISOString().slice(0, 10) + ' ' + (activeInstaller || '') });
+    await updateItem(LIST.pulls, p.spId, { Reviewed: (new Date().toLocaleDateString('en-CA') + ' ' + (activeInstaller || '') + ': ' + why).slice(0, 250) });
     toast('✓ Marked handled');
     loadExceptions();
-  } catch (e) { toast(e.message, true); }
+  } catch (e) { alarmSound(); toast(e.message, true); }
+}
+
+/* Says what an unidentified scan was, or which job a no-quote scan belongs to. The original
+   row stays; it is reversed and recorded again correctly, keeping its date and installer. */
+let pendingFix = null;
+async function openFix(id) {
+  const p = excRows.find(r => r.id === id);
+  if (!p) return;
+  try { await loadJobs(); } catch (e) { toast(e.message, true); return; }
+  pendingFix = p;
+  document.getElementById('fixText').textContent = (p.model || p.barcode || '') + ' ×' + p.left + (p.name ? ' — ' + p.name : '') + ', scanned by ' + p.installer;
+  const current = jobs.find(j => (j.estimateId || j.number) === p.jobKey);
+  document.getElementById('fixJob').innerHTML = (current ? '' : '<option value="">' + (p.type === 'noquote' ? 'Choose a job…' : 'Leave under ' + esc(p.jobKey.replace(/^NOQ:/, '') || 'no job')) + '</option>') +
+    jobs.map(j => '<option value="' + esc(j.estimateId || j.number) + '"' + (j === current ? ' selected' : '') + '>' + esc(j.number + ' — ' + j.customer) + '</option>').join('');
+  document.getElementById('fixModelWrap').style.display = p.model ? 'none' : 'block';
+  document.getElementById('fixModel').value = '';
+  fillModelList();
+  document.getElementById('modalFix').classList.add('show');
+}
+function closeFix() { pendingFix = null; document.getElementById('modalFix').classList.remove('show'); }
+
+let savingFix = false;
+async function saveFix() {
+  const p = pendingFix;
+  if (!p || savingFix) return;
+  const job = document.getElementById('fixJob').value, key = job || p.jobKey;
+  if (p.type === 'noquote' && !job) { toast('Choose the job first', true); return; }
+  let model = p.model;
+  if (!model) {
+    const typed = document.getElementById('fixModel').value.trim();
+    if (!typed || looksLikeBarcode(typed)) { toast('Type the D-Tools model', true); return; }
+    const known = knownModels().get(typed.toLowerCase());
+    if (!known && !confirm('"' + typed + '" is not a model this device knows. Is it spelled exactly as in D-Tools?')) return;
+    model = known || typed;
+  }
+  savingFix = true;
+  try {
+    const toJob = !key.startsWith('NOQ:');
+    const [lines, server] = await Promise.all([toJob ? linesFor(key) : [], pullsFor(key)]);
+    const rows = mergeRows(server, r => r.jobKey === key), left = remaining(rows);
+    // Someone may have dealt with it on another device since this list was loaded.
+    const own = mergeRows(await pullsFor(p.jobKey), r => r.jobKey === p.jobKey), n = remaining(own).get(p.id) || 0;
+    if (n <= 0) { closeFix(); toast('Already dealt with'); loadExceptions(); return; }
+    const line = groupLines(lines).find(l => sameModel(l.model, model)) || null;
+    const already = rows.reduce((t, r) => t + ((r.type === 'job' || r.type === 'extra') && sameModel(r.model, model) ? (left.get(r.id) || 0) : 0), 0);
+    const known = productByModel(model), prod = { barcode: p.barcode, model, name: (known && known.name) || p.name, cost: p.cost || (known ? known.cost : 0) };
+    const note = 'Corrected by ' + (activeInstaller || '') + '; was ' + (p.model || 'unidentified') + ' on ' + (p.jobKey || 'no job');
+    enqueue(undoFields(p, n, note));
+    for (const s of (toJob ? allocate(line, n, already) : [{ qty: n, price: 0, type: 'noquote' }])) {
+      enqueue(pullFields(prod, { ...s, key, from: p.from, to: p.to, installer: p.installer, at: p.at, notes: note }));
+    }
+    // Teach the barcode, so the next one is recognised. Not worth failing the fix over.
+    if (!p.model && p.barcode && !lookup(p.barcode)) {
+      createItem(LIST.products, { Title: model, Barcode: p.barcode, ProductName: prod.name, Model: model, UnitCost: String(prod.cost || 0) }).then(loadProducts).catch(() => {});
+    }
+    closeFix();
+    okSound(); toast('✓ Fixed');
+    loadExceptions();
+  } catch (e) { alarmSound(); toast('Nothing changed: ' + e.message, true); }
+  finally { savingFix = false; }
 }
 
 /* ---------- recent ---------- */
@@ -1475,8 +2183,198 @@ async function loadRecent() {
     el.innerHTML = '<table><thead><tr><th>Model</th><th>Qty</th><th>Job</th><th>Type</th><th>By</th><th>When</th></tr></thead><tbody>' +
       rows.map(f => '<tr><td class="mono">' + esc(f.Model || f.Barcode || '—') + '</td><td>' + (f.Qty || '') + '</td><td class="mono">' + esc(f.JobKey || '—') +
         '</td><td>' + (f.PullType === 'extra' ? '<span class="tag t-extra">Extra</span>' : esc(f.PullType || '')) + '</td><td>' + esc(f.Installer || '') +
-        '</td><td style="color:var(--text3)">' + esc(String(f.ScannedAt || '').slice(0, 16).replace('T', ' ')) + '</td></tr>').join('') + '</tbody></table>';
+        '</td><td style="color:var(--text3)">' + esc(f.ScannedAt ? new Date(f.ScannedAt).toLocaleString('en-CA', { hour12: false }).slice(0, 17).replace(',', '') : '') + '</td></tr>').join('') + '</tbody></table>';
   } catch (e) { el.innerHTML = '<div class="empty">' + esc(e.message) + '</div>'; }
+}
+
+/* ---------- barcode check ----------
+   Walk the shelf before the changeover and find every barcode v5 would not recognise.
+   READ ONLY: no pull is recorded and no SharePoint row is written. The list lives in this
+   browser, so each device downloads its own.
+
+   "Linked" means the barcode has a model. Whether that model still exists in D-Tools is
+   only known once a catalog file is loaded, because models have been renamed and merged
+   since the links were made. */
+
+const CHK_KEY = 'v5_barcode_check', CHK_CAT_KEY = 'v5_check_catalog';
+const CHK = {
+  ok:       ['good', 't-done',   'Linked'],
+  zero:     ['good', 't-done',   'Linked, leading zero differs'],
+  badmodel: ['bad',  't-short',  'Model not in D-Tools list'],
+  clash:    ['bad',  't-short',  'Barcode on two products'],
+  nomodel:  ['bad',  't-short',  'No model'],
+  unknown:  ['bad',  't-short',  'Not in ProductLookup'],
+  nocode:   ['warn', 't-picked', 'No barcode on item'],
+  wait:     ['warn', 't-open',   'Not checked yet']
+};
+let checkRows = [], checkCatalog = null, checkAll = false, checkReady = false, checkIndex = new Map(), checkZero = new Map();
+
+function readCheckStore() {
+  try { checkRows = JSON.parse(localStorage.getItem(CHK_KEY) || '[]') || []; } catch (e) { checkRows = []; }
+  try { checkCatalog = JSON.parse(localStorage.getItem(CHK_CAT_KEY) || 'null'); } catch (e) { checkCatalog = null; }
+  if (checkCatalog) checkCatalog.set = new Set(checkCatalog.models.map(m => m.toLowerCase()));
+}
+function saveCheck() {
+  try { localStorage.setItem(CHK_KEY, JSON.stringify(checkRows)); return true; }
+  catch (e) { toast('⚠ This device could not keep the list — download it before closing the page', true); return false; }
+}
+
+function buildCheckIndex() {
+  checkIndex = new Map(); checkZero = new Map();
+  const add = (map, k, r) => { const a = map.get(k); if (!a) map.set(k, [r]); else if (!a.includes(r)) a.push(r); };
+  for (const r of productRows) for (const c of r.codes) {
+    add(checkIndex, c, r);
+    const z = c.replace(/^0+/, '');
+    if (z) add(checkZero, z, r);
+  }
+}
+
+async function openCheck() {
+  readCheckStore();
+  renderCheck();
+  setTimeout(() => document.getElementById('chkBox').focus(), 60);
+  // Fresh every time the tab opens, so a fix made on another device shows up here.
+  try { await loadProducts(); } catch (e) { toast('Could not refresh the product list: ' + e.message, true); }
+  checkReady = productRows.length > 0;
+  buildCheckIndex();
+  renderCheck();
+}
+
+// A missing product list must never read as "nothing is linked".
+function evalCheck(code) {
+  if (!code) return { status: 'nocode', model: '', name: '', mfrSku: '' };
+  if (!checkReady) return { status: 'wait', model: '', name: '', mfrSku: '' };
+  const c = code.toLowerCase();
+  let rows = checkIndex.get(c), zero = false;
+  if (!rows) { rows = checkZero.get(c.replace(/^0+/, '')); zero = !!rows; }
+  if (!rows) return { status: 'unknown', model: '', name: '', mfrSku: '' };
+  const real = r => (r.model && !looksLikeBarcode(r.model)) ? r.model : '';
+  const models = [...new Set(rows.map(r => real(r).toLowerCase()))];
+  const first = rows.find(real) || rows[0];
+  const out = { model: real(first), name: first.name, mfrSku: first.mfrSku };
+  if (models.length > 1) return { ...out, status: 'clash', model: rows.map(r => real(r) || 'no model').join(' / ') };
+  if (!out.model) return { ...out, status: 'nomodel' };
+  if (checkCatalog && !checkCatalog.set.has(out.model.toLowerCase())) return { ...out, status: 'badmodel' };
+  return { ...out, status: zero ? 'zero' : 'ok' };
+}
+
+function checkScan(raw) {
+  const code = String(raw || '').trim();
+  if (!code) return;
+  if (code.toUpperCase().startsWith(JOB_PREFIX)) { toast('That is a job label, not a product', true); return; }
+  if (!checkReady) { toast('⚠ Product list not loaded — open this tab again before scanning', true); return; }
+  let row = checkRows.find(r => r.code && r.code.toLowerCase() === code.toLowerCase());
+  const again = !!row;
+  if (row) { row.n = (row.n || 1) + 1; checkRows = checkRows.filter(r => r !== row); }
+  else row = { id: 'c' + Date.now() + Math.random().toString(36).slice(2, 7), code, note: '', n: 1 };
+  row.at = new Date().toISOString(); row.by = activeInstaller || '';
+  checkRows.unshift(row);
+  saveCheck();
+  const e = evalCheck(code), k = CHK[e.status];
+  document.getElementById('chkResult').innerHTML = '<div class="chk-result ' + k[0] + '"><div class="chk-big">' + esc(k[2]) + (e.model ? ': ' + esc(e.model) : '') + '</div>' +
+    '<div class="chk-sub">' + esc([e.name, e.mfrSku && 'Mfr ' + e.mfrSku].filter(Boolean).join(' · ')) + '</div>' +
+    '<div class="chk-sub mono">' + esc(code) + (again ? ' · scanned before' : '') + '</div></div>';
+  if (navigator.vibrate) navigator.vibrate(k[0] === 'good' ? 60 : [120, 80, 120]);
+  renderCheck();
+}
+
+function checkNoBarcode() {
+  const row = { id: 'c' + Date.now() + Math.random().toString(36).slice(2, 7), code: '', note: '', n: 1, at: new Date().toISOString(), by: activeInstaller || '' };
+  checkRows.unshift(row);
+  saveCheck();
+  document.getElementById('chkResult').innerHTML = '';
+  renderCheck();
+  const el = document.querySelector('[data-chk="' + row.id + '"]');
+  if (el) el.focus();
+}
+
+function renderCheck() {
+  const evald = checkRows.map(r => ({ r, e: evalCheck(r.code) }));
+  const count = {};
+  for (const x of evald) count[x.e.status] = (count[x.e.status] || 0) + 1;
+  document.getElementById('chkSummary').textContent = !evald.length ? '' :
+    evald.length + ' checked — ' + Object.keys(CHK).filter(k => count[k]).map(k => count[k] + ' ' + CHK[k][2].toLowerCase()).join(', ');
+  document.getElementById('chkToggle').textContent = checkAll ? 'Needs work only' : 'Show all';
+  const list = evald.filter(x => checkAll || x.e.status !== 'ok' && x.e.status !== 'zero');
+  document.getElementById('chkList').innerHTML = list.length ? list.map(({ r, e }) =>
+    '<div class="chk-row"><div class="chk-row-top"><span class="tag ' + CHK[e.status][1] + '">' + esc(CHK[e.status][2]) + '</span>' +
+    '<span class="mono">' + esc(r.code || '—') + '</span><span class="spacer"></span>' +
+    '<button class="btn btn-ghost btn-sm" onclick="removeCheck(\'' + esc(r.id) + '\')" aria-label="Remove">✕</button></div>' +
+    (e.model || e.name ? '<div class="chk-sub">' + esc([e.model, e.name].filter(Boolean).join(' — ')) + '</div>' : '') +
+    (e.status === 'ok' || e.status === 'zero' ? '' : '<input data-chk="' + esc(r.id) + '" value="' + esc(r.note) + '" placeholder="Model printed on the box" autocomplete="off">') +
+    '</div>').join('') :
+    '<div class="empty">' + (evald.length ? 'Everything scanned so far is linked.' : 'Nothing scanned yet.') + '</div>';
+  document.getElementById('chkCatalogInfo').textContent = checkCatalog
+    ? checkCatalog.models.length.toLocaleString() + ' models loaded from ' + checkCatalog.file + ' on ' + checkCatalog.on + '. A linked model that is not in this list is flagged.'
+    : 'Optional, but worth doing: load catalog-master.csv from the catalog report. Without it, "Linked" only means the barcode has a model, not that the model still exists in D-Tools. Only the model names are kept, on this device.';
+}
+
+function toggleCheckAll() { checkAll = !checkAll; renderCheck(); }
+function removeCheck(id) { checkRows = checkRows.filter(r => r.id !== id); saveCheck(); renderCheck(); document.getElementById('chkBox').focus(); }
+function clearCheck() {
+  if (!checkRows.length || !confirm('Clear all ' + checkRows.length + ' checked items on this device? Download the list first if you still need it.')) return;
+  checkRows = []; saveCheck(); document.getElementById('chkResult').innerHTML = ''; renderCheck();
+}
+
+function saveCheckNote(el) {
+  const row = checkRows.find(r => r.id === el.dataset.chk);
+  if (!row || row.note === el.value.trim()) return;
+  row.note = el.value.trim(); saveCheck();
+}
+document.getElementById('chkList').addEventListener('input', e => { if (e.target.dataset.chk && !looksLikeBarcode(e.target.value)) saveCheckNote(e.target); });
+document.getElementById('chkList').addEventListener('keydown', e => {
+  if (e.key !== 'Enter' || !e.target.dataset.chk) return;
+  e.preventDefault();
+  const v = e.target.value.trim(), row = checkRows.find(r => r.id === e.target.dataset.chk);
+  // Scanned with the cursor still in a note box: it is the next item, not this one's model.
+  // The scanner's digits were partly saved as they arrived, so a note made only of them goes.
+  if (looksLikeBarcode(v)) { if (row && /^\d+$/.test(row.note) && v.startsWith(row.note)) row.note = ''; checkScan(v); }
+  else { saveCheckNote(e.target); }
+  document.getElementById('chkBox').focus();
+});
+document.getElementById('chkBox').addEventListener('keydown', e => {
+  if (e.key !== 'Enter') return;
+  e.preventDefault();
+  const v = e.target.value;
+  e.target.value = '';
+  checkScan(v);
+});
+
+/* Barcodes go out as ="0842..." because Excel turns a bare 12-digit number into 8.42E+11
+   and drops leading zeros, and saves that back. Copying the cells out of Excel gives the
+   plain barcode, ready for Setup > Fill product models. */
+function checkCsv() {
+  const cell = v => { let s = String(v == null ? '' : v); if (/^[=+\-@\t]/.test(s)) s = "'" + s; return '"' + s.replace(/"/g, '""') + '"'; };
+  const code = c => /^\d+$/.test(c) ? '"=""' + c + '"""' : cell(c);
+  return [['Barcode', 'Model', 'Status', 'Product', 'Mfr SKU', 'Model on the box', 'Times scanned', 'Checked by', 'Checked on'].map(cell).join(',')].concat(
+    checkRows.map(r => { const e = evalCheck(r.code); return [code(r.code), cell(e.status === 'clash' ? '' : e.model), cell(CHK[e.status][2] + (e.status === 'clash' ? ': ' + e.model : '')), cell(e.name), cell(e.mfrSku), cell(r.note), cell(r.n || 1), cell(r.by),
+      cell(new Date(r.at).toLocaleDateString('en-CA'))].join(','); })).join('\r\n');
+}
+function downloadCheck() {
+  if (!checkRows.length) { toast('Nothing to download yet', true); return; }
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob(['\ufeff' + checkCsv()], { type: 'text/csv;charset=utf-8' }));
+  a.download = 'Barcode_Check_' + (activeInstaller || 'device').replace(/\W+/g, '_') + '_' + new Date().toLocaleDateString('en-CA') + '.csv';
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+}
+
+function setCheckCatalog(text, file) {
+  const rows = parseCsv(String(text).replace(/^\ufeff/, ''));
+  const mi = (rows.shift() || []).map(h => h.trim().toLowerCase()).indexOf('model');
+  if (mi < 0) { toast('No Model column in that file — use catalog-master.csv', true); return; }
+  const models = [...new Set(rows.map(r => (r[mi] || '').trim()).filter(Boolean))];
+  // A partial list would flag good products as missing, so refuse anything too short to be the catalog.
+  if (models.length < 1000) { toast('Only ' + models.length + ' models in that file — that is not the whole catalog', true); return; }
+  checkCatalog = { file, on: new Date().toLocaleDateString('en-CA'), models };
+  try { localStorage.setItem(CHK_CAT_KEY, JSON.stringify(checkCatalog)); } catch (e) { toast('Loaded for now, but this device could not keep it', true); }
+  checkCatalog.set = new Set(models.map(m => m.toLowerCase()));
+  renderCheck();
+}
+async function loadCheckCatalog(input) {
+  const f = input.files[0];
+  input.value = '';
+  if (f) setCheckCatalog(await f.text(), f.name);
 }
 
 /* ---------- setup ---------- */
@@ -1492,6 +2390,9 @@ async function checkLists() {
   el.innerHTML = '<table><tbody>' + out.map(r =>
     '<tr><td class="mono">' + esc(r[0]) + '</td><td>' + (r[1] ? '<span class="tag t-done">OK</span>' : '<span class="tag t-short">Missing</span>') +
     '</td><td style="color:var(--text3)">' + esc(r[2]) + '</td></tr>').join('') + '</tbody></table>';
+  await checkColumns();
+  el.innerHTML += '<p style="font-size:12.5px;margin-top:10px;color:var(--text2)">' + (!columnsKnown ? 'FulfillPulls columns could not be checked.'
+    : missingColumns.length ? 'FulfillPulls is missing: <b class="mono">' + esc(missingColumns.join(', ')) + '</b>' : 'FulfillPulls has every column it needs.') + '</p>';
 }
 
 function showProdStats() {
@@ -1566,11 +2467,12 @@ async function saveAddLines() {
         UnitPrice: '0',
         LineStatus: 'outstanding'
       });
-      jobLines.push({ spId: item.id, model: r.model, name: p ? p.name : '', quoted: r.qty, pulled: 0, price: 0 });
+      rawLines.push({ spId: item.id, model: r.model, name: p ? p.name : '', quoted: r.qty, price: 0 });
       ok++;
     } catch (e) { fail++; }
   }
 
+  jobLines = groupLines(rawLines);
   closeAddLines();
   renderScan();
   toast(fail ? (ok + ' added, ' + fail + ' failed') : ('✓ ' + ok + ' lines added'), !!fail);
