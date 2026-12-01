@@ -306,11 +306,16 @@
       <span class="spacer"></span>
       <button class="btn btn-ghost btn-sm" onclick="loadVan()">Refresh</button>
     </div>
-    <p style="color:var(--text2);font-size:13px;margin-bottom:10px">Back at the shop, scan what you're putting back. One at a time or a whole pile.</p>
+    <p style="color:var(--text2);font-size:13px;margin-bottom:10px">Back at the shop, scan what you're putting back. One at a time or a whole pile. Wire boxes too, loading or unloading.</p>
     <div style="display:flex;gap:8px">
       <input id="vanBox" class="scan-input mono" placeholder="Scan to put back on the shelf" autocomplete="off" style="flex:1">
       <button class="btn btn-ghost" onclick="openCamera('van')" title="Scan with the phone camera" style="flex:0 0 auto;padding:0 16px;font-size:20px">📷</button>
     </div>
+  </div>
+  <div class="panel">
+    <div class="panel-head"><span class="panel-title">Wire boxes</span></div>
+    <p style="color:var(--text2);font-size:13px;margin-bottom:10px">Scan a box in the box above to load it or bring it back, or tap it here. At a job, open the job and scan the box there before you leave.</p>
+    <div id="vanWire"></div>
   </div>
   <div class="panel">
     <div class="panel-head"><span class="panel-title">On board</span><span class="spacer"></span><span id="vanSummary" style="font-size:12px;color:var(--text3)"></span></div>
@@ -403,6 +408,12 @@
     </div>
     <div id="mapResult" style="margin-top:12px"></div>
   </div>
+</div></div>
+
+<!-- WIRE MODAL -->
+<div id="modalWire" class="modal-bg"><div class="modal" style="max-height:92vh;overflow:auto">
+  <h3 id="wireTitle" class="mono" style="font-size:16px"></h3>
+  <div id="wireBody" style="font-size:13px;color:var(--text2)"></div>
 </div></div>
 
 <!-- BILLING CONFIRM MODAL -->
@@ -682,6 +693,7 @@ async function updateItem(listName, itemId, fields) {
    pull it takes back. Nothing in this page edits a quantity or touches QboInvoiceLineId or
    an existing QboStatus -- those belong to the QuickBooks sync. */
 
+const DAY = 86400000;
 const OUT_PREFIX = 'v5_out_';
 const PULL_COLUMNS = ['JobKey', 'PullType', 'Barcode', 'Model', 'ProductName', 'Qty', 'UnitCost', 'UnitPrice', 'Installer',
   'ScannedAt', 'FromLocation', 'ToLocation', 'QboStatus', 'Notes', 'RmaNumber', 'RmaStatus', 'ScanId', 'Reverses', 'Reviewed'];
@@ -823,6 +835,8 @@ async function checkColumns() {
     const d = await spFetch('GET', '/sites/' + sid + '/lists/' + lid + '/columns?$top=200');
     const have = new Set((d.value || []).map(c => c.name));
     missingColumns = PULL_COLUMNS.filter(c => !have.has(c));
+    // Only wire needs these, so only wire stops without them.
+    wireMissing = ['FeetBefore', 'FeetAfter'].filter(c => !have.has(c));
     columnsKnown = true;
   } catch (e) { /* cannot tell -- a genuine problem shows up as a refused scan */ }
   renderAlarm();
@@ -890,7 +904,7 @@ const sameProduct = (p, prod) => prod.model ? sameModel(p.model, prod.model) : (
 function groupLines(raw) {
   const map = new Map();
   for (const l of raw) {
-    const k = l.model.trim().toLowerCase();
+    const k = tidyModel(l.model);
     if (!map.has(k)) map.set(k, { model: l.model, name: l.name, quoted: 0, pulled: 0, parts: [] });
     const g = map.get(k);
     g.quoted += l.quoted; g.name = g.name || l.name;
@@ -902,7 +916,7 @@ function groupLines(raw) {
 function recount() {
   const left = remaining(jobPulls);
   for (const l of jobLines) {
-    l.pulled = Math.max(0, jobPulls.reduce((n, p) => n + ((p.type === 'job' || p.type === 'extra') && sameModel(p.model, l.model) ? (left.get(p.id) || 0) : 0), 0));
+    l.pulled = Math.max(0, jobPulls.reduce((n, p) => n + ((p.type === 'job' || p.type === 'extra' || p.type === 'wire') && sameModel(p.model, l.model) ? (left.get(p.id) || 0) : 0), 0));
   }
 }
 
@@ -937,6 +951,7 @@ async function afterSignIn() {
     renderAlarm();
     checkColumns().then(() => kick(0));
     checkBillingAccess();
+    loadWire().catch(() => {});
     await loadProducts();
     // The name is only remembered for the day. A shared scanner left on yesterday's name
     // would put this morning's pulls on the wrong person.
@@ -994,7 +1009,7 @@ async function pickInstaller(name) {
 function changeInstaller() { showWho(true); }
 
 // Until this has loaded, pulls are taken as coming off the shelf.
-function startVan() { vanStock = []; vanLoadedFor = null; fetchVan().catch(() => {}); }
+function startVan() { vanStock = []; vanLoadedFor = null; myJobs = []; fetchVan().then(renderJobs).catch(() => {}); }
 
 /* ---------- products ---------- */
 
@@ -1061,12 +1076,20 @@ async function loadJobs(refresh) {
   renderJobs();
 }
 
+// The jobs this person has been scanning on come first, newest at the top.
+function recentFirst(list) {
+  const last = new Map();
+  for (const r of myJobs.concat(sessionRows.filter(x => x.installer === activeInstaller).map(x => ({ key: x.jobKey, at: x.at })))) if (r.key && r.at > (last.get(r.key) || '')) last.set(r.key, r.at);
+  const at = j => last.get(j.estimateId || j.number) || '';
+  return list.slice().sort((a, b) => at(b).localeCompare(at(a)));
+}
+
 function renderJobs() {
   const el = document.getElementById('jobsList');
   if (!jobs.length) { el.innerHTML = '<div class="empty">No open jobs.<br>Once QuickBooks is connected these arrive when a salesperson pushes an estimate.</div>'; return; }
   // Whole row is tappable, so this works with a thumb as well as a mouse.
   el.innerHTML = '<table class="keep-cols"><thead><tr><th>Estimate</th><th>Customer</th><th>Status</th><th></th></tr></thead><tbody>' +
-    jobs.map(j => '<tr class="tappable" onclick="openJob(' + j.spId + ')"><td class="mono">' + esc(j.number) + '</td><td>' + esc(j.customer) + '</td><td>' + statusTag(j.status) +
+    recentFirst(jobs).map(j => '<tr class="tappable" onclick="openJob(' + j.spId + ')"><td class="mono">' + esc(j.number) + '</td><td>' + esc(j.customer) + '</td><td>' + statusTag(j.status) +
       '</td><td style="text-align:right"><button class="btn btn-sm" onclick="event.stopPropagation();openJob(' + j.spId + ')">Open</button></td></tr>').join('') +
     '</tbody></table>';
 }
@@ -1267,7 +1290,7 @@ function renderLines() {
 
 function renderJobPulls() {
   const el = document.getElementById('jobPulls');
-  const rows = jobPulls.slice().sort((a, b) => String(b.at).localeCompare(String(a.at)));
+  const rows = jobPulls.filter(p => p.type !== 'wireread').sort((a, b) => String(b.at).localeCompare(String(a.at)));
   if (!rows.length) { el.innerHTML = '<div class="empty">Nothing pulled yet.</div>'; return; }
   const left = remaining(jobPulls);
   const gone = p => p.qboStatus === 'cancelled' || (!isReversal(p) && (left.get(p.id) || 0) <= 0);
@@ -1276,11 +1299,12 @@ function renderJobPulls() {
     : p.qboStatus === 'cancelled' ? '<span class="tag t-done">Returned</span>'
     : p.type === 'extra' ? '<span class="tag t-extra">Extra</span>'
     : p.type === 'unknown' ? '<span class="tag t-short">Unidentified</span>'
+    : p.type === 'wire' ? esc(p.barcode)
     : esc(p.type);
   el.innerHTML = '<table class="keep-cols"><thead><tr><th>Model</th><th>Qty</th><th>Type</th><th>By</th><th></th></tr></thead><tbody>' +
     rows.map(p => '<tr' + (gone(p) ? ' style="opacity:.5"' : '') +
       '><td class="mono">' + esc(p.model || p.barcode || '—') + (p.queued ? ' <span class="tag t-picked">saving</span>' : '') + '</td><td' + (p.qty < 0 ? ' style="color:var(--green)"' : '') + '>' +
-      (p.qty > 0 ? '+' : '') + p.qty + '</td><td>' + badge(p) + '</td><td>' + esc(p.installer) + '</td><td style="text-align:right">' +
+      (p.qty > 0 ? '+' : '') + p.qty + (isWireRow(p) ? ' ft' : '') + '</td><td>' + badge(p) + '</td><td>' + esc(p.installer) + '</td><td style="text-align:right">' +
       (canUndo(p, left) ? '<button class="btn btn-ghost btn-sm" onclick="undoRow(\'' + esc(p.id) + '\')">Undo</button>' : '') + '</td></tr>').join('') + '</tbody></table>';
 }
 
@@ -1294,6 +1318,7 @@ document.getElementById('labelBox').addEventListener('keydown', async e => {
   const v = e.target.value.trim();
   e.target.value = '';
   if (!v) return;
+  if (wireOf(v)) { alarmSound(); toast('⚠ Not recorded — open the job first, or use the Van tab to load a box', true); return; }
   await handleJobLabel(v.toUpperCase().startsWith(JOB_PREFIX) ? v : JOB_PREFIX + v);
 });
 
@@ -1325,7 +1350,7 @@ function scanResult(bad, title, sub, rows) {
   if (bad) alarmSound(); else okSound();
 }
 
-function askingSomething() { return !!(pendingScan || pendingLink || pendingPick || pendingFix); }
+function askingSomething() { return !!(pendingScan || pendingLink || pendingPick || pendingFix || pendingWire); }
 
 // Returns a usable quantity, or 0 when the scan must not go ahead.
 function readQty() {
@@ -1342,6 +1367,8 @@ async function handleScan(barcode) {
   // A job label switches jobs rather than recording a pull.
   if (barcode.toUpperCase().startsWith(JOB_PREFIX)) return handleJobLabel(barcode);
   if (!activeJob && !noQuoteLabel) { alarmSound(); toast('⚠ Not recorded — open a job first', true); return; }
+  const wire = wireOf(barcode);
+  if (wire) return wireAsk(wire, 'job');
 
   const qty = readQty();
   if (!qty) return;
@@ -1369,7 +1396,10 @@ async function handleScan(barcode) {
 
 function tapLine(i) {
   if (askingSomething()) { alarmSound(); toast('⚠ Answer the question on screen first', true); return; }
-  const l = jobLines[i], qty = l && readQty();
+  const l = jobLines[i];
+  // Feet with no box reading behind them are how wire goes missing.
+  if (l && isWireModel(l.model) && scanDir !== 'in' && !confirm('Scan the box label instead, so the feet come off the box.\n\nOnly carry on if this wire has no labelled box: ' + (readQty() || 1) + ' ft will be recorded.')) return;
+  const qty = l && readQty();
   if (!qty) return;
   const known = productByModel(l.model);
   recordPull({ barcode: '', model: l.model, name: l.name || (known ? known.name : ''), cost: known ? known.cost : 0 }, qty, document.getElementById('scanType').value);
@@ -1392,7 +1422,7 @@ function addRows(list) {
   return rows;
 }
 
-const NOT_BILLED = ['supplies', 'vanrestock', 'warranty', 'vanreturn'];
+const NOT_BILLED = ['supplies', 'vanrestock', 'warranty', 'vanreturn', 'wireread'];
 function pullFields(prod, o) {
   return {
     Title: prod.model || prod.barcode || '(no model)',
@@ -1525,14 +1555,18 @@ function undoOne(p) {
   const all = [...new Map(jobPulls.concat(sessionRows).map(r => [r.id, r])).values()];
   const n = remaining(all).get(p.id);
   if (!n) return false;
+  if (isWireRow(p)) setTimeout(() => wireAfterUndo(p), 0);
   const it = outbox.get(p.id);
-  if (it && it.tries === 0 && !all.some(r => r.reverses === p.id)) {
+  if (it && it.tries === 0 && !all.some(r => r.reverses === p.id) && (!isWireRow(p) || (wireBoxes().get(wireOf(p.barcode).code) || {}).id === p.id)) {
     // Never sent, so there is nothing to reverse: it just did not happen.
     outbox.delete(p.id);
     try { localStorage.removeItem(OUT_PREFIX + p.id); } catch (e) {}
     sessionRows = sessionRows.filter(r => r.id !== p.id);
     jobPulls = jobPulls.filter(r => r.id !== p.id);
     applyVan({ ...p.fields, FromLocation: p.to, ToLocation: p.from });
+  } else if (isWireRow(p) && p.qty > 0) {
+    const more = wireUndo(p);
+    addRows([undoFields(p, n, ''), ...more]);
   } else addRows([undoFields(p, n, '')]);
   return true;
 }
@@ -1546,7 +1580,7 @@ function undoRow(id) {
 function undoLast() {
   const rows = lastScan;
   if (!rows.length) return;
-  const n = rows.filter(undoOne).length;
+  const n = [...rows].reverse().filter(undoOne).length;   // newest first, so a box counts back up
   refreshScreen();
   if (n) scanResult(false, '✓ Undone: ' + (rows[0].model || rows[0].barcode));
   renderAlarm();
@@ -1708,6 +1742,7 @@ async function onCamScan(decodedText) {
   // Same paths as the hardware scanner, so behaviour matches whichever is used.
   if (camTarget === 'check') checkScan(bc);
   else if (camTarget === 'van') unloadFromVan(bc);
+  else if (camTarget === 'label' && wireOf(bc)) { alarmSound(); toast('⚠ Not recorded — open the job first, or use the Van tab to load a box', true); }
   else if (camTarget === 'label') await handleJobLabel(bc.toUpperCase().startsWith(JOB_PREFIX) ? bc : JOB_PREFIX + bc);
   else await handleScan(bc);
 }
@@ -1959,18 +1994,21 @@ async function fetchVan() {
   const rows = mergeRows(items.map(i => pullFrom(i.fields || {}, i.id)), r => r.installer === who);
   vanStock = computeVan(rows.map(r => r.fields).filter(f => f.Installer === who), vanKey(who));
   vanLoadedFor = who;
+  const since = Date.now() - 30 * DAY;
+  myJobs = rows.filter(r => r.jobKey && r.installer === who && new Date(r.at).getTime() > since).map(r => ({ key: r.jobKey, at: r.at }));
 }
 
 async function loadVan() {
   const el = document.getElementById('vanList');
   document.getElementById('vanTitle').textContent = (activeInstaller || 'Van') + '’s van';
   el.innerHTML = '<div class="empty">Loading…</div>';
-  try { await fetchVan(); renderVan(); }
+  try { await Promise.all([fetchVan(), loadWire().catch(() => {})]); renderVan(); }
   catch (e) { el.innerHTML = '<div class="empty">' + esc(e.message) + '</div>'; }
 }
 
 function renderVan() {
   const el = document.getElementById('vanList'), list = vanStock.filter(v => v.qty > 0);
+  renderVanWire();
   const total = list.reduce((n, v) => n + v.qty, 0);
   document.getElementById('vanSummary').textContent = list.length
     ? list.length + ' item' + (list.length === 1 ? '' : 's') + ', ' + total + ' pieces' : '';
@@ -1991,6 +2029,8 @@ document.getElementById('vanBox').addEventListener('keydown', async e => {
 // Van -> warehouse. A transfer between two places you already own, so nothing is
 // reported to QuickBooks.
 function unloadFromVan(barcode, qty) {
+  const wire = wireOf(barcode);
+  if (wire) return wireAsk(wire, 'shop');
   if (vanLoadedFor !== activeInstaller) { alarmSound(); toast('⚠ Your van list has not loaded — press Refresh', true); return; }
   let p = lookup(barcode);
   if (p && p.choices) p = p.choices.find(c => vanStock.some(v => v.qty > 0 && sameModel(v.model, c.model))) || null;
@@ -2003,13 +2043,284 @@ function unloadFromVan(barcode, qty) {
   renderVan();
 }
 
+/* ---------- wire ----------
+   A box of wire lives on a van and gets used on several jobs, so what is recorded is not where
+   the box went but how many feet came off it at each job: feet on it last time, less feet on it
+   now. Each reading is an ordinary pull row (PullType wire, Qty in feet) with FeetBefore and
+   FeetAfter, so it goes through the same outbox as any scan and the billing run bills it.
+
+     wire      feet used on a job (noquote when the job has no estimate)
+     wirelost  feet that went missing between two readings and nobody could place. Loose ends.
+     wireread  a reading where nothing was used: box loaded, returned, confirmed or corrected
+
+   What is on a box now is simply its newest reading that has not been undone, from here or from
+   the Wire Tracker, whose log is read as well. WireBoxStatus is only kept up to date for the Wire Tracker's screen. */
+
+const WIRE = {
+  CAT6: 'CAT6', SPK162: '16-2 Speaker Wire', SPK164: '16-4 Speaker Wire', SPK142: '14-2 Speaker Wire', SPK144: '14-4 Speaker Wire',
+  SPK122: '12 - 2 OFC speaker wire', SPK124: '12/4 Direct Burial', LUT: 'LUTRON GREEN', COAX: 'RG6',
+  INTERFLEX: 'INTERFLEXSD (RG59)', SERIALDIG: 'Serial Digital RG6', ZWIRE: 'Z224 Wire'
+};
+const WIRE_LOG = 'WireScanLog', WIRE_BOX = 'WireBoxStatus', WIRE_QUIET = 14, WIRE_SINCE = '2026-12-01';
+const WIRE_TYPES = ['wire', 'wirelost', 'wireread', 'noquote', 'undo'];
+let wireServer = [], wireReversed = new Set(), wireLoaded = false, wireMissing = [], wireStatusIds = new Map(), pendingWire = null, myJobs = [];
+
+/* A box label: CAT6-BOX12. Returns its code and D-Tools model, or null for anything else. */
+function wireOf(code) {
+  const m = /^\s*([A-Za-z0-9]+)-([A-Za-z0-9]{1,12})\s*$/.exec(String(code || ''));
+  const prefix = m && m[1].toUpperCase();
+  return prefix && WIRE[prefix] ? { code: prefix + '-' + m[2].toUpperCase(), prefix, model: WIRE[prefix] } : null;
+}
+const isWireRow = p => !!wireOf(p.barcode);
+const isWireModel = m => Object.values(WIRE).some(x => sameModel(x, m));
+
+function readingFrom(p) {
+  const f = p.fields, after = parseFloat(f.FeetAfter);
+  if (!isWireRow(p) || f.FeetAfter === undefined || f.FeetAfter === '' || isNaN(after)) return null;
+  const to = p.to || '';
+  return { id: p.id, code: wireOf(p.barcode).code, feet: after, at: p.at, who: p.installer, job: p.jobKey, v5: true,
+           van: to === 'warehouse' ? '' : to.startsWith('van-') ? to.slice(4) : p.installer };
+}
+
+async function loadWire() {
+  const [log, status, rows] = await Promise.all([
+    getItems(WIRE_LOG), getItems(WIRE_BOX),
+    getItems(LIST.pulls, WIRE_TYPES.map(t => "fields/PullType eq '" + t + "'").join(' or '))
+  ]);
+  const out = [];
+  for (const i of log) {
+    const f = i.fields || {}, w = wireOf(f.Title), empty = f.Action === 'Empty';
+    if (!w || (!empty && !(Number(f.Footage) > 0))) continue;
+    out.push({ id: 'log' + i.id, code: w.code, feet: empty ? 0 : Number(f.Footage), at: f.ScanTime || i.createdDateTime || '', who: f.Installer || '', job: '', jobText: f.JobSite || '',
+               v5: false, van: f.Action === 'Checked Out' ? f.Installer || '' : '' });
+  }
+  const pulls = rows.map(i => pullFrom(i.fields || {}, i.id));
+  wireServer = out.concat(pulls.map(readingFrom).filter(Boolean));
+  wireReversed = new Set(pulls.filter(p => p.reverses && isWireRow(p)).map(p => p.reverses));
+  wireStatusIds = new Map(status.map(i => [String((i.fields || {}).Title || '').trim().toUpperCase(), i.id]));
+  wireLoaded = true;
+}
+
+// Newest reading of every box, counting what this device has recorded and not sent yet.
+function wireBoxes() {
+  const all = new Map(wireServer.map(r => [r.id, r]));
+  const gone = new Set(wireReversed);
+  for (const p of sessionRows) { const r = readingFrom(p); if (r) all.set(r.id, r); if (p.reverses) gone.add(p.reverses); }
+  const boxes = new Map();
+  for (const r of all.values()) { if (gone.has(r.id)) continue; const b = boxes.get(r.code); if (!b || new Date(r.at) > new Date(b.at)) boxes.set(r.code, r); }
+  return boxes;
+}
+
+const ft = n => Number(n).toLocaleString('en-CA') + ' ft';
+function wireWhen(r) { const d = new Date(r.at); return isNaN(d) ? '' : d.toLocaleDateString('en-CA', { month: 'short', day: 'numeric' }); }
+function wireJobName(key) { const j = jobs.find(x => (x.estimateId || x.number) === key); return j ? j.number + ' ' + j.customer : String(key || '').replace(/^NOQ:/, ''); }
+
+/* mode: 'job' while a job is open, 'shop' from the Van tab. */
+function wireAsk(w, mode) {
+  if (askingSomething()) { alarmSound(); toast('⚠ Answer the question on screen first — that scan was not recorded', true); return; }
+  if (wireMissing.length) { alarmSound(); toast('⚠ Not recorded — FulfillPulls is missing ' + wireMissing.join(', '), true); return; }
+  if (mode === 'job') {
+    const t = document.getElementById('scanType').value;
+    if (t !== 'job' && t !== 'noquote') { alarmSound(); toast('⚠ Not recorded — set Pull type back to the job for wire', true); return; }
+  }
+  const last = wireBoxes().get(w.code) || null;
+  pendingWire = { w, mode, last, before: last ? last.feet : null, key: mode === 'job' ? currentKey() : '', alts: [], step: 'feet', job: mode === 'job' };
+  if (mode === 'job') findWireElsewhere(pendingWire);
+  renderWire();
+  document.getElementById('modalWire').classList.add('show');
+  setTimeout(() => document.getElementById(pendingWire && pendingWire.before === null && mode === 'job' ? 'wrStart' : 'wrFeet')?.focus(), 60);
+  okSound();
+}
+
+// Lutron wire is usually quoted on the client's lighting job, not the one that is open.
+async function findWireElsewhere(p) {
+  if (!activeJob || jobLines.some(l => sameModel(l.model, p.w.model))) return;
+  const mates = jobs.filter(j => j.customer && j.customer === activeJob.customer && j.spId !== activeJob.spId).slice(0, 6);
+  for (const j of mates) {
+    try { if ((await linesFor(j.estimateId || j.number)).some(l => sameModel(l.model, p.w.model))) p.alts.push(j); } catch (e) { /* no signal: just use the open job */ }
+  }
+  if (p !== pendingWire || !p.alts.length) return;
+  p.key = p.alts[0].estimateId || p.alts[0].number;
+  const el = document.getElementById('wrJobWrap');
+  if (el) el.innerHTML = wireJobPicker(p);
+}
+function wireJobPicker(p) {
+  if (!p.alts.length) return '';
+  const opt = (k, label) => '<option value="' + esc(k) + '"' + (k === p.key ? ' selected' : '') + '>' + esc(label) + '</option>';
+  return '<label class="fld">Which job is it for?</label><select id="wrJob" onchange="if(pendingWire)pendingWire.key=this.value">' +
+    p.alts.map(j => opt(j.estimateId || j.number, j.number + ': ' + p.w.model + ' is quoted here')).join('') +
+    opt(currentKey(), activeJob.number + ': not quoted here') + '</select>';
+}
+
+function renderWire() {
+  const p = pendingWire, el = document.getElementById('wireBody');
+  if (!p) return;
+  document.getElementById('wireTitle').textContent = p.w.code + ' · ' + p.w.model;
+  if (p.step === 'split') { el.innerHTML = wireSplitHtml(p); return; }
+  const info = p.before === null
+    ? (wireLoaded ? 'v5 has not seen this box before.' : 'The last reading could not be loaded.')
+    : 'Last reading: <b>' + ft(p.before) + '</b>' + (p.last ? ', ' + wireWhen(p.last) + (p.last.who ? ' by ' + esc(p.last.who) : '') + (p.last.job ? ' at ' + esc(wireJobName(p.last.job)) : p.last.jobText ? ' at ' + esc(p.last.jobText) : '') : '');
+  el.innerHTML = '<p style="margin-bottom:10px">' + info + '</p>' +
+    (p.before === null && p.job ? '<div class="fldwrap"><label class="fld">Feet on it when you started here</label><input id="wrStart" type="number" inputmode="numeric" min="0" max="5000"></div>' : '') +
+    '<div class="fldwrap"><label class="fld">Feet on the box now</label><input id="wrFeet" class="scan-input mono" type="number" inputmode="numeric" min="0" max="5000" onkeydown="if(event.key===\'Enter\'){event.preventDefault();wireGo(\'' + (p.job ? 'leave' : 'van') + '\')}"></div>' +
+    '<div class="fldwrap" id="wrJobWrap">' + (p.job ? wireJobPicker(p) : '') + '</div>' +
+    (p.job
+      ? '<button class="btn btn-wide" onclick="wireGo(\'leave\')">Leaving: record what was used</button>' +
+        '<div class="row" style="margin-top:8px"><button class="btn btn-ghost" onclick="wireGo(\'arrive\')">Just arrived</button><button class="btn btn-ghost" onclick="wireGo(\'empty\')">Box is empty</button></div>'
+      : '<button class="btn btn-wide" onclick="wireGo(\'van\')">On my van</button>' +
+        '<div class="row" style="margin-top:8px"><button class="btn btn-ghost" onclick="wireGo(\'shop\')">Back at the shop</button><button class="btn btn-ghost" onclick="wireGo(\'empty\')">Box is empty</button></div>') +
+    '<button class="btn btn-ghost btn-wide" style="margin-top:8px" onclick="wireClose()">Cancel</button>';
+}
+
+function wireClose(quiet) {
+  if (pendingWire && !quiet) toast('Not recorded', true);
+  pendingWire = null;
+  document.getElementById('modalWire').classList.remove('show');
+  if (document.getElementById('view-scan').classList.contains('active')) document.getElementById('scanBox').focus();
+}
+
+function wireNumber(id) {
+  const el = document.getElementById(id), v = el ? el.value.trim() : '';
+  return /^\d{1,4}$/.test(v) && Number(v) <= 5000 ? Number(v) : null;
+}
+
+function wireGo(how) {
+  const p = pendingWire;
+  if (!p) return;
+  let after = how === 'empty' ? 0 : wireNumber('wrFeet');
+  if (after === null) { alarmSound(); toast('Type the feet left on the box', true); return; }
+  let before = p.before;
+  if (before === null && p.job) {
+    before = wireNumber('wrStart');
+    if (before === null) { alarmSound(); toast('Type the feet that were on it when you started here', true); return; }
+    if (after > before) { alarmSound(); toast('It cannot have more on it than when you started', true); return; }
+  }
+  if (before === null) before = after;                       // first time seen, at the shop: just a reading
+  if (after > before) {
+    if (!confirm('The last reading was ' + ft(before) + ', and ' + ft(after) + ' is more.\n\nCheck the number on the box. Was the last reading wrong?')) return;
+    p.fixed = before;
+    if (p.job && how === 'leave') { p.before = null; p.last = null; renderWire(); document.getElementById('wrFeet').value = after; document.getElementById('wrStart').focus(); return; }
+    before = after;
+  }
+  const used = before - after;
+  if (used > 1000 && !confirm(ft(used) + ' is more than a full box. Is that right?')) return;
+  p.how = how; p.after = after; p.from = before;
+  // Used here. Anything else that is missing happened somewhere else and needs a job.
+  if (p.job && (how === 'leave' || how === 'empty')) { wireSave(used > 0 ? [{ key: p.key, feet: used }] : []); return; }
+  if (!used) { wireSave([]); return; }
+  p.step = 'split';
+  p.rows = [{ key: wireRecent(p)[0] || '', feet: used }];
+  renderWire();
+}
+
+// Jobs this person has scanned on since the box was last read come first.
+function wireRecent(p) {
+  const since = p.last ? new Date(p.last.at).getTime() : Date.now() - 14 * DAY, here = p.job ? currentKey() : '';
+  const mine = myJobs.concat(sessionRows.filter(r => r.installer === activeInstaller && r.jobKey).map(r => ({ key: r.jobKey, at: r.at })))
+    .filter(j => j.key && j.key !== here && new Date(j.at).getTime() >= since - DAY).sort((a, b) => String(b.at).localeCompare(String(a.at)));
+  return [...new Set(mine.map(j => j.key))];
+}
+function wireSplitHtml(p) {
+  const recent = wireRecent(p), rest = jobs.map(j => j.estimateId || j.number).filter(k => !recent.includes(k));
+  const opts = sel => '<option value="">Not sure</option>' + recent.concat(rest).map(k => '<option value="' + esc(k) + '"' + (k === sel ? ' selected' : '') + '>' + esc(wireJobName(k)) + '</option>').join('');
+  const gap = p.from - p.after;
+  return '<p style="margin-bottom:10px"><b>' + ft(gap) + '</b> came off this box since the last reading and is not on a job. Where did it go?</p>' +
+    p.rows.map((r, i) => '<div class="row" style="margin-bottom:8px"><select id="wsJob' + i + '" style="flex:2">' + opts(r.key) + '</select><input id="wsFeet' + i + '" type="number" inputmode="numeric" min="0" value="' + r.feet + '" style="max-width:110px"></div>').join('') +
+    '<button class="btn btn-ghost btn-sm" onclick="wireSplitAdd()">+ Another job</button>' +
+    '<p style="font-size:12px;color:var(--text3);margin:10px 0">Anything left over goes to Loose ends.</p>' +
+    '<div class="row"><button class="btn btn-ghost" onclick="wireBack()">Back</button><button class="btn" onclick="wireSplitSave()">Record</button></div>';
+}
+function wireSplitRead() { const p = pendingWire; p.rows = p.rows.map((r, i) => ({ key: document.getElementById('wsJob' + i).value, feet: wireNumber('wsFeet' + i) || 0 })); }
+function wireSplitAdd() { wireSplitRead(); const p = pendingWire, gap = p.from - p.after; p.rows.push({ key: '', feet: Math.max(0, gap - p.rows.reduce((n, r) => n + r.feet, 0)) }); renderWire(); }
+function wireBack() { pendingWire.step = 'feet'; renderWire(); document.getElementById('wrFeet').value = pendingWire.after; }
+function wireSplitSave() {
+  wireSplitRead();
+  const p = pendingWire, gap = p.from - p.after, rows = p.rows.filter(r => r.feet > 0), sum = rows.reduce((n, r) => n + r.feet, 0);
+  if (sum > gap) { alarmSound(); toast('That adds up to ' + ft(sum) + ', more than ' + ft(gap), true); return; }
+  const segs = [];
+  for (const r of rows) { const s = segs.find(x => x.key === r.key); if (s) s.feet += r.feet; else segs.push({ ...r }); }
+  const lost = segs.find(s => !s.key);
+  if (sum < gap) { if (lost) lost.feet += gap - sum; else segs.push({ key: '', feet: gap - sum }); }
+  wireSave(segs);
+}
+
+/* Synchronous, like any scan: once this returns it is safe on the device. The rows chain, so the
+   newest one always says what is on the box. */
+function wireSave(segs) {
+  const p = pendingWire, now = Date.now(), known = productByModel(p.w.model), made = [];
+  const prod = { barcode: p.w.code, model: p.w.model, name: (known && known.name) || p.w.model, cost: known ? known.cost : 0 };
+  const box = p.how === 'shop' ? 'warehouse' : p.how === 'empty' ? 'consumed' : vanKey();
+  let feet = p.from;
+  segs.forEach((s, i) => {
+    const type = !s.key ? 'wirelost' : s.key.startsWith('NOQ:') ? 'noquote' : 'wire', line = s.key === currentKey() ? jobLines.find(l => sameModel(l.model, p.w.model)) : null;
+    made.push({ ...pullFields(prod, { type, key: s.key, qty: s.feet, price: line ? line.parts[0].price : 0, from: 'box', to: 'job', at: new Date(now + i).toISOString(),
+      notes: s.key.startsWith('NOQ:') ? 'No-quote job: ' + s.key.slice(4) : '' }), FeetBefore: String(feet), FeetAfter: String(feet - s.feet) });
+    feet -= s.feet;
+  });
+  // Where the box is, or that it was looked at. A box used up on a job needs no second row.
+  if (!segs.length || (p.how !== 'leave' && p.how !== 'empty')) {
+    made.push({ ...pullFields(prod, { type: 'wireread', key: p.job ? p.key : '', qty: 0, from: 'box', to: box, at: new Date(now + segs.length).toISOString(),
+      notes: p.fixed != null ? 'Last reading of ' + p.fixed + ' ft was wrong' : '' }), FeetBefore: String(feet), FeetAfter: String(p.after) });
+  }
+  const rows = addRows(made), w = p.w, used = p.from - p.after;
+  wireStatus(w, p.after, p.how, p.job ? p.key : segs.length ? segs[segs.length - 1].key : '');
+  wireClose(true);
+  afterScan();
+  const lost = segs.find(s => !s.key), placed = segs.filter(s => s.key);
+  const title = '✓ ' + w.code + ': ' + (used ? ft(used) + ' used, ' : '') + ft(p.after) + ' left';
+  const sub = [placed.length && (placed.length > 1 || placed[0].key !== currentKey()) ? placed.map(s => ft(s.feet) + ' on ' + wireJobName(s.key)).join(', ') : '', lost ? ft(lost.feet) + ' is in Loose ends' : ''].filter(Boolean).join('. ');
+  if (p.mode === 'job') scanResult(!!lost, title, sub, rows.filter(r => r.qty > 0)); else { if (lost) alarmSound(); else okSound(); toast(title + (sub ? '. ' + sub : ''), !!lost); renderVan(); }
+}
+
+// For the Wire Tracker's screen only. Nothing here reads it back, so a failure costs nothing.
+function wireStatus(w, feet, how, key) {
+  const at = new Date().toISOString(), id = wireStatusIds.get(w.code);
+  const f = { Title: w.code, WireType: w.model, BoxNumber: w.code.slice(w.prefix.length + 1), Footage: feet, LastAction: at,
+    CurrentStatus: how === 'empty' || feet === 0 ? 'Empty' : how === 'shop' ? 'Checked In' : 'Checked Out' };
+  if (f.CurrentStatus === 'Checked Out') { f.LastInstaller = activeInstaller || ''; if (key) f.LastJob = wireJobName(key); }
+  (id ? updateItem(WIRE_BOX, id, f) : createItem(WIRE_BOX, f, true).then(r => { if (r && r.id) wireStatusIds.set(w.code, r.id); })).catch(() => {});
+}
+
+/* Undoing the newest reading puts the feet back on the box, because the one before it counts
+   again. Undoing an older one cannot: the feet did come off, so they become wire with no job. */
+function wireUndo(p) {
+  const newest = wireBoxes().get(wireOf(p.barcode).code);
+  if (!readingFrom(p) || (newest && newest.id === p.id)) return [];
+  return [{ ...pullFields({ barcode: p.barcode, model: p.model, name: p.name, cost: p.cost }, { type: 'wirelost', key: '', qty: p.qty, price: 0, from: 'box', to: 'job', installer: p.installer, notes: 'Was on ' + wireJobName(p.jobKey) + ', undone' }) }];
+}
+
+function wireAfterUndo(p) {
+  const w = wireOf(p.barcode), b = wireBoxes().get(w.code);
+  if (b) wireStatus(w, b.feet, b.van ? 'van' : 'shop', b.job);
+}
+
+function myWireBoxes() { return [...wireBoxes().values()].filter(b => b.van === activeInstaller && b.feet > 0).sort((a, b) => a.code.localeCompare(b.code, undefined, { numeric: true })); }
+function renderVanWire() {
+  const el = document.getElementById('vanWire');
+  if (!wireLoaded) { el.innerHTML = '<div class="empty">Could not load the wire boxes.</div>'; return; }
+  const list = myWireBoxes();
+  el.innerHTML = list.length ? '<table class="keep-cols"><thead><tr><th>Box</th><th>Wire</th><th>Feet</th><th>Read</th></tr></thead><tbody>' + list.map(b =>
+    '<tr class="tappable" onclick="wireAsk(wireOf(\'' + b.code + '\'),\'shop\')"><td class="mono">' + esc(b.code) + '</td><td>' + esc(wireOf(b.code).model) + '</td><td class="mono">' + b.feet + '</td><td>' + ageTag(ageDays(b.at)) + '</td></tr>').join('') + '</tbody></table>'
+    : '<div class="empty">No wire boxes on your van. Scan one above to load it.</div>';
+}
+
+// Boxes out on a van that nobody has read in a while.
+function quietWire() {
+  return [...wireBoxes().values()].filter(b => b.van && b.feet > 0 && b.at >= WIRE_SINCE && ageDays(b.at) >= WIRE_QUIET).sort((a, b) => String(a.at).localeCompare(String(b.at)));
+}
+function quietSection(list) {
+  if (!list.length) return '';
+  return '<div class="panel"><div class="panel-head"><span class="panel-title">Wire boxes nobody has read lately</span><span class="spacer"></span><span class="tag t-short">' + list.length + '</span></div>' +
+    '<p style="color:var(--text3);font-size:12.5px;margin-bottom:10px">On a van for two weeks with no reading. Either it has not been used, or somebody is not scanning when they leave a job.</p>' +
+    '<table class="keep-cols"><tbody>' + list.map(b => '<tr><td class="mono">' + esc(b.code) + '</td><td>' + ft(b.feet) + '</td><td>' + esc(b.van) + '</td><td>' + ageTag(ageDays(b.at)) + '</td></tr>').join('') + '</tbody></table></div>';
+}
+
 /* ---------- loose ends ----------
    Every leak found while designing this is invisible by default: material out on a
    service call with no customer, an extra nobody raised a change order for, a warranty
    item the manufacturer still owes you. None of it announces itself. This turns each
    into a short list somebody can actually work. */
 
-const DAY = 86400000;
 function ageDays(iso) { return iso ? Math.floor((Date.now() - new Date(iso).getTime()) / DAY) : null; }
 function ageTag(d) {
   if (d === null) return '';
@@ -2025,13 +2336,14 @@ async function loadExceptions() {
     // Only these types can be a loose end, or take one away, and they are a small slice of
     // the list -- most rows are ordinary job pulls. Filtering server-side keeps this to one
     // request no matter how big FulfillPulls gets. Needs PullType indexed.
-    const types = ['noquote', 'extra', 'warranty', 'unknown', 'return', 'undo'];
+    const types = ['noquote', 'extra', 'warranty', 'unknown', 'return', 'undo', 'wirelost'];
     const [pullItems, jobItems, coItems] = await Promise.all([
       getItemsOrFallback(LIST.pulls, types.map(t => "fields/PullType eq '" + t + "'").join(' or ')),
       getItems(LIST.jobs),
       // The Change Order Tracker may not be reachable for every user; a failure here
       // must not take out the rest of the view.
-      getItems(LIST.co).catch(() => [])
+      getItems(LIST.co).catch(() => []),
+      loadWire().catch(() => {})
     ]);
     const cos = coItems.map(i => ({ spId: i.id, ...(i.fields || {}) }));
     const jobRows = jobItems.map(i => ({ spId: i.id, ...(i.fields || {}) }));
@@ -2048,6 +2360,7 @@ async function loadExceptions() {
     const extras = open('extra');
     // Warranty stock the manufacturer still owes back.
     const rmas = open('warranty').filter(p => !p.fields.RmaStatus || p.fields.RmaStatus === 'open');
+    const lostWire = open('wirelost'), quiet = wireLoaded ? quietWire() : [];
     // Staged a fortnight ago and never collected.
     const stale = jobRows.filter(j => j.JobStatus === 'picked' && ageDays(j.PickedAt) >= 14);
 
@@ -2073,7 +2386,7 @@ async function loadExceptions() {
     // thinks you have it.
     const coNoScan = coOut.filter(c => c.Status !== 'Processed' && c.Barcode && !excRows.some(p => !isReversal(p) && near(c, p)));
 
-    const total = unknown.length + noQuote.length + extrasNoCo.length + rmas.length + stale.length + coNoScan.length;
+    const total = unknown.length + noQuote.length + extrasNoCo.length + rmas.length + stale.length + coNoScan.length + lostWire.length + quiet.length;
     const badge = document.getElementById('excCount');
     badge.textContent = total; badge.style.display = total ? 'inline-block' : 'none';
 
@@ -2083,6 +2396,10 @@ async function loadExceptions() {
       section('Unidentified product', unknown,
         'Left the building without anyone knowing what it was. It cannot be billed or taken off stock until it has a model.',
         p => jobName(p.jobKey) + (p.name ? ' · ' + p.name : ''), 'Identify') +
+      section('Wire with no job', lostWire,
+        'Feet that came off a box between two readings, where nobody could say which job. They are not billed or taken off stock until they are on a job.',
+        p => p.barcode, 'Put on a job') +
+      quietSection(quiet) +
       section('Out with no customer', noQuote,
         'Service calls scanned against a name, not a QuickBooks customer. Until it is moved to a job, none of this can be invoiced.',
         p => jobName(p.jobKey), 'Move to job') +
@@ -2164,7 +2481,7 @@ async function openFix(id) {
   pendingFix = p;
   document.getElementById('fixText').textContent = (p.model || p.barcode || '') + ' ×' + p.left + (p.name ? ' — ' + p.name : '') + ', scanned by ' + p.installer;
   const current = jobs.find(j => (j.estimateId || j.number) === p.jobKey);
-  document.getElementById('fixJob').innerHTML = (current ? '' : '<option value="">' + (p.type === 'noquote' ? 'Choose a job…' : 'Leave under ' + esc(p.jobKey.replace(/^NOQ:/, '') || 'no job')) + '</option>') +
+  document.getElementById('fixJob').innerHTML = (current ? '' : '<option value="">' + (p.type === 'noquote' || p.type === 'wirelost' ? 'Choose a job…' : 'Leave under ' + esc(p.jobKey.replace(/^NOQ:/, '') || 'no job')) + '</option>') +
     jobs.map(j => '<option value="' + esc(j.estimateId || j.number) + '"' + (j === current ? ' selected' : '') + '>' + esc(j.number + ' — ' + j.customer) + '</option>').join('');
   document.getElementById('fixModelWrap').style.display = p.model ? 'none' : 'block';
   document.getElementById('fixModel').value = '';
@@ -2178,7 +2495,7 @@ async function saveFix() {
   const p = pendingFix;
   if (!p || savingFix) return;
   const job = document.getElementById('fixJob').value, key = job || p.jobKey;
-  if (p.type === 'noquote' && !job) { toast('Choose the job first', true); return; }
+  if ((p.type === 'noquote' || p.type === 'wirelost') && !job) { toast('Choose the job first', true); return; }
   let model = p.model;
   if (!model) {
     const typed = document.getElementById('fixModel').value.trim();
@@ -2193,15 +2510,18 @@ async function saveFix() {
     const [lines, server] = await Promise.all([toJob ? linesFor(key) : [], pullsFor(key)]);
     const rows = mergeRows(server, r => r.jobKey === key), left = remaining(rows);
     // Someone may have dealt with it on another device since this list was loaded.
-    const own = mergeRows(await pullsFor(p.jobKey), r => r.jobKey === p.jobKey), n = remaining(own).get(p.id) || 0;
+    const mine = p.jobKey ? await pullsFor(p.jobKey) : [p, ...(await getItems(LIST.pulls, "fields/Reverses eq '" + odata(p.id) + "'")).map(i => pullFrom(i.fields || {}, i.id))];
+    const own = mergeRows(mine, r => p.jobKey ? r.jobKey === p.jobKey : r.reverses === p.id), n = remaining(own).get(p.id) || 0;
     if (n <= 0) { closeFix(); toast('Already dealt with'); loadExceptions(); return; }
     const line = groupLines(lines).find(l => sameModel(l.model, model)) || null;
     const already = rows.reduce((t, r) => t + ((r.type === 'job' || r.type === 'extra') && sameModel(r.model, model) ? (left.get(r.id) || 0) : 0), 0);
     const known = productByModel(model), prod = { barcode: p.barcode, model, name: (known && known.name) || p.name, cost: p.cost || (known ? known.cost : 0) };
     const note = 'Corrected by ' + (activeInstaller || '') + '; was ' + (p.model || 'unidentified') + ' on ' + (p.jobKey || 'no job');
     enqueue(undoFields(p, n, note));
-    for (const s of (toJob ? allocate(line, n, already) : [{ qty: n, price: 0, type: 'noquote' }])) {
-      enqueue(pullFields(prod, { ...s, key, from: p.from, to: p.to, installer: p.installer, at: p.at, notes: note }));
+    // Wire is priced by the billing run, which knows what the quote has left.
+    for (const s of (toJob && isWireRow(p) ? [{ qty: n, price: line ? line.parts[0].price : 0, type: 'wire', wire: true }] : toJob ? allocate(line, n, already) : [{ qty: n, price: 0, type: 'noquote' }])) {
+      // The same reading, so the box still counts down from it.
+      enqueue({ ...pullFields(prod, { ...s, key, from: p.from, to: p.to, installer: p.installer, at: p.at, notes: note }), ...(s.wire && readingFrom(p) ? { FeetBefore: p.fields.FeetBefore, FeetAfter: p.fields.FeetAfter } : {}) });
     }
     // Teach the barcode, so the next one is recognised. Not worth failing the fix over.
     if (!p.model && p.barcode && !lookup(p.barcode)) {
@@ -2493,10 +2813,12 @@ function billState(key) {
 function billView(job) {
   const st = billState(job.key), mine = billCharges.filter(c => c.job === job.key), oneday = st.type === 'oneday';
   const isOn = c => c.stage === 'other' ? st.lines[c.key] : st.stages[oneday ? 'complete' : c.stage];
-  const left = c => Math.max(0, c.qty - c.billed), itemOf = c => c.key.split('|')[0];
+  // Wire is shown in feet and billed by the run: nothing about it is ticked or clicked here.
+  const left = c => c.stage === 'wire' ? 0 : Math.max(0, c.qty - c.billed), itemOf = c => c.stage === 'wire' ? c.key : c.key.split('|')[0];
+  const wire = mine.filter(c => c.stage === 'wire'), wireWaits = wire.some(c => c.qty > 0) && !st.stages[oneday ? 'complete' : 'prewire'];
   const flagged = mine.filter(c => c.problem && !(c.sig && st.handled[itemOf(c)] === c.sig));
   const open = mine.filter(c => left(c) > 1e-6), waiting = open.filter(isOn);
-  return { job, st, mine, oneday, isOn, left, itemOf, flagged, open, waiting };
+  return { job, st, mine, oneday, isOn, left, itemOf, flagged, open, waiting, wire, wireWaits };
 }
 
 function renderBilling() {
@@ -2506,7 +2828,7 @@ function renderBilling() {
   document.getElementById('billWho').textContent = signedInName() ? 'Clicks are recorded as ' + signedInName() : '';
   document.getElementById('billToggle').textContent = billAll ? 'Hide finished jobs' : 'Show finished jobs';
   const views = billJobs.map(billView).filter(v => !q || (v.job.number + ' ' + v.job.customer).toLowerCase().includes(q))
-    .filter(v => billAll || q || v.job.key === billOpen || v.open.length || v.flagged.length || (v.oneday && !v.st.stages.complete))
+    .filter(v => billAll || q || v.job.key === billOpen || v.open.length || v.flagged.length || v.wireWaits || (v.oneday && !v.st.stages.complete))
     .sort((a, b) => (b.flagged.length > 0) - (a.flagged.length > 0) || String(b.job.number).localeCompare(String(a.job.number), undefined, { numeric: true }));
   if (!views.length) { el.innerHTML = '<div class="empty">' + (q ? 'No job matches that.' : 'Nothing left to bill.') + '</div>'; return; }
   el.innerHTML = views.map(v => {
@@ -2514,7 +2836,7 @@ function renderBilling() {
     if (v.flagged.length) tags.push('<span class="tag t-short">Needs a look</span>');
     if (v.oneday) tags.push('<span class="tag t-open">One-day</span>');
     if (v.waiting.length) tags.push('<span class="tag t-picked">Bills next morning</span>');
-    if (v.mine.length && !v.open.length) tags.push('<span class="tag t-done">Labour all billed</span>');
+    if (v.mine.length && !v.open.length && !v.wireWaits) tags.push('<span class="tag t-done">Labour all billed</span>');
     const isOpen = v.job.key === billOpen;
     return '<div class="panel"><div class="panel-head tappable" style="cursor:pointer;margin-bottom:' + (isOpen ? 12 : 0) + 'px" data-job="' + esc(v.job.key) + '" onclick="billToggleJob(this.dataset.job)">' +
       '<span class="panel-title mono">' + esc(v.job.number) + '</span><span style="color:var(--text2)">' + esc(v.job.customer) + '</span><span class="spacer"></span>' + tags.join(' ') + '</div>' +
@@ -2537,8 +2859,14 @@ function billLine(v, c, tick) {
     '<div style="text-align:right"><div class="jobline-qty">' + esc(c.qty) + ' × ' + money(c.unit) + '</div><div style="font-size:11.5px" class="' + (all ? 'qty-done' : on ? 'qty-part' : 'qty-none') + '">' + (state || money(c.qty * c.unit)) + '</div></div></div>';
 }
 
+function billWire(c) {
+  return '<div class="jobline"><div class="jobline-main"><div class="jobline-model">' + esc(c.name) + '</div><div class="jobline-name">' + (c.docs ? 'Rest of the quote billed on ' + esc(c.docs) : 'Bills at the quote as it is scanned') + '</div></div>' +
+    '<div style="text-align:right"><div class="jobline-qty ' + (c.billed > c.qty ? 'qty-over' : '') + '">' + ft(c.billed) + ' of ' + ft(c.qty) + '</div><div style="font-size:11.5px" class="qty-none">used</div></div></div>';
+}
+
 function billStage(v, stage, lines, title) {
-  const on = v.st.stages[stage], billed = lines.some(c => c.billed > 0), name = STAGES[stage];
+  const wired = stage === 'finish' ? [] : v.wire;
+  const on = v.st.stages[stage], billed = lines.some(c => c.billed > 0) || wired.some(c => c.docs), name = STAGES[stage];
   const label = stage === 'complete' ? 'Job complete' : name + ' done';
   const todo = lines.filter(c => v.left(c) > 1e-6);
   let foot;
@@ -2547,7 +2875,7 @@ function billStage(v, stage, lines, title) {
       (billed || (stage === 'complete' && !todo.length && lines.length) ? '' : '<button class="btn btn-ghost btn-sm" onclick="billUndo(\'' + stage + '\')">Undo</button>');
   } else foot = '<button class="btn" onclick="billAsk(\'' + stage + '\')">' + esc(label) + '</button>';
   return '<div style="border:1px solid var(--border);border-radius:var(--radius);padding:12px;margin-bottom:10px"><div style="font-weight:700;margin-bottom:4px">' + esc(title) + '</div>' +
-    (lines.map(c => billLine(v, c)).join('') || '<div style="font-size:12.5px;color:var(--text3);padding:6px 0">No labour on the estimate.</div>') +
+    ((lines.map(c => billLine(v, c)).join('') + wired.map(billWire).join('')) || '<div style="font-size:12.5px;color:var(--text3);padding:6px 0">No labour on the estimate.</div>') +
     '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:10px">' + foot + '</div></div>';
 }
 
@@ -2567,7 +2895,7 @@ function billDetail(v) {
       ? 'Nothing on this job bills until <b>Job complete</b>. Then all of it goes on one invoice for the client.'
       : 'Product bills the morning after it is scanned. Labour bills the morning after its stage is done.') + '</p>' +
     (v.oneday ? billStage(v, 'complete', [...L('prewire'), ...L('finish')], 'Labour')
-      : (L('prewire').length ? billStage(v, 'prewire', L('prewire'), 'Pre-wire') : '') + (L('finish').length ? billStage(v, 'finish', L('finish'), 'Finish') : '')) +
+      : (L('prewire').length || v.wire.length ? billStage(v, 'prewire', L('prewire'), 'Pre-wire') : '') + (L('finish').length ? billStage(v, 'finish', L('finish'), 'Finish') : '')) +
     (other.length ? '<div style="border:1px solid var(--border);border-radius:var(--radius);padding:12px"><div style="font-weight:700">Other lines</div>' +
       '<div style="font-size:12px;color:var(--text3);margin-bottom:2px">' + (v.oneday ? 'Bill with Job complete.' : 'Tick a line when it should be billed.') + '</div>' + other.map(c => billLine(v, c, true)).join('') + '</div>' : '') +
     (!v.mine.length ? '<div class="empty">No labour or other charges found on this estimate yet.</div>' : '');
@@ -2624,6 +2952,7 @@ async function billAsk(stage) {
     ? '<div style="margin-bottom:8px">This bills on the next morning run:</div>' + lines.map(c => '<div class="jobline"><div class="jobline-main jobline-model">' + esc(c.name) + '</div><div class="jobline-qty">' + esc(Math.round(v.left(c) * 1000) / 1000) + ' × ' + money(c.unit) + '</div></div>').join('') +
       '<div style="text-align:right;font-weight:700;margin-top:8px">' + money(total) + ' plus tax</div>'
     : 'There is no labour left to bill here.') +
+    (stage !== 'finish' && v.wire.some(c => c.qty > 0) ? '<div style="margin-top:8px">Any quoted wire that was not used bills too, so make sure the wire is scanned.</div>' : '') +
     (others.length ? '<div style="margin:12px 0 4px">Also bill:</div>' + others.map((c, i) => '<label class="jobline" style="cursor:pointer"><input type="checkbox" class="bc-other" data-i="' + i + '" checked style="width:20px;height:20px;flex:0 0 auto"><span class="jobline-main jobline-model">' + esc(c.name) + '</span><span class="jobline-qty">' + money(v.left(c) * c.unit) + '</span></label>').join('') : '') +
     (oneday ? '<div style="margin-top:10px">Everything scanned on the job goes on the same invoice.</div>' : '');
   document.getElementById('modalBill').classList.add('show');
@@ -2646,7 +2975,7 @@ async function billConfirm() {
 async function billUndo(stage) {
   const v = await billOpenView();
   if (!v) return;
-  if (v.mine.some(c => c.billed > 0 && (stage === 'complete' ? c.stage !== 'other' : c.stage === stage))) { toast('Already billed, so it needs a credit memo', true); renderBilling(); return; }
+  if (v.mine.some(c => c.stage === 'wire' ? stage !== 'finish' && c.docs : c.billed > 0 && (stage === 'complete' ? c.stage !== 'other' : c.stage === stage))) { toast('Already billed, so it needs a credit memo', true); renderBilling(); return; }
   await billWrite([{ job: v.job.key, what: 'stage', target: stage, value: 'off' }], 'Undone');
 }
 
@@ -2867,12 +3196,15 @@ async function applyModels() {
 
 function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
 
-// Model comparison. Case and surrounding whitespace are ignored; internal punctuation
+// QuickBooks and the estimate sync squeeze runs of spaces to one; D-Tools keeps them.
+function tidyModel(s) { return String(s || '').replace(/\s+/g, ' ').trim().toLowerCase(); }
+
+// Model comparison. Case and spacing are ignored; internal punctuation
 // is NOT -- "AC-BT-10KUHD .3M" and "AC-BT-10KUHD 3M" are a 0.3m and a 3m cable and must
 // never match each other.
 function sameModel(a, b) {
   if (!a || !b) return false;
-  return String(a).trim().toLowerCase() === String(b).trim().toLowerCase();
+  return tidyModel(a) === tidyModel(b);
 }
 
 let toastTimer = null;
