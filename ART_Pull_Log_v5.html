@@ -251,6 +251,13 @@
         <button id="dirOut" class="btn" style="flex:1" onclick="setDir('out')">↓ Taking out</button>
         <button id="dirIn" class="btn btn-ghost" style="flex:1" onclick="setDir('in')">↑ Bringing back</button>
       </div>
+      <div id="backBar" style="display:none;margin-bottom:12px">
+        <label class="fld">Where is it going?</label>
+        <div style="display:flex;gap:8px">
+          <button id="backShelf" class="btn" style="flex:1" onclick="setBack('shelf')">Shelf</button>
+          <button id="backVan" class="btn btn-ghost" style="flex:1" onclick="setBack('van')">My van</button>
+        </div>
+      </div>
       <label class="fld" id="scanLbl">Scan barcode</label>
       <div style="display:flex;gap:8px">
         <input id="scanBox" class="scan-input mono" placeholder="Scan or type a barcode, then Enter" autocomplete="off" style="flex:1">
@@ -499,7 +506,7 @@ let pendingScan = null;
 // 'out' takes stock off the shelf; 'in' brings it back. Returns matter: on a service
 // call a tech takes three things "just in case" and uses one. Without a way to bring
 // the other two back, all three get billed.
-let scanDir = 'out';
+let scanDir = 'out', backTo = 'shelf';
 let noQuoteLabel = null;
 
 /* ---------- auth ---------- */
@@ -1061,7 +1068,7 @@ function resetScanControls() {
   document.getElementById('scanType').value = activeJob ? 'job' : 'noquote';
   document.getElementById('rmaNum').value = '';
   document.getElementById('scanResult').innerHTML = '';
-  scanDir = 'out';
+  scanDir = 'out'; backTo = 'shelf';
 }
 
 let openSeq = 0, lastScan = [];
@@ -1141,6 +1148,10 @@ function refreshScreen() { if (activeJob || noQuoteLabel) { renderLines(); rende
 
 function setDir(d) {
   scanDir = d;
+  // Every fresh start on returns begins at the shelf. The van has to be chosen each time.
+  if (d === 'out') backTo = 'shelf';
+  document.getElementById('backBar').style.display = d === 'in' ? 'block' : 'none';
+  renderBack();
   document.getElementById('dirOut').className = d === 'out' ? 'btn' : 'btn btn-ghost';
   document.getElementById('dirIn').className = d === 'in' ? 'btn' : 'btn btn-ghost';
   document.getElementById('scanLbl').textContent = d === 'in' ? 'Scan barcode to bring back' : 'Scan barcode';
@@ -1149,11 +1160,22 @@ function setDir(d) {
   document.getElementById('scanBox').focus();
 }
 
+function renderBack() {
+  document.getElementById('backShelf').className = backTo === 'shelf' ? 'btn' : 'btn btn-ghost';
+  document.getElementById('backVan').className = backTo === 'van' ? 'btn' : 'btn btn-ghost';
+}
+function setBack(where) {
+  backTo = where;
+  renderBack();
+  renderTypeNote();
+  document.getElementById('scanBox').focus();
+}
+
 // Says out loud what the pull type will do, since some types never reach an invoice.
 function renderTypeNote() {
   const t = document.getElementById('scanType').value, el = document.getElementById('typeNote');
   document.getElementById('rmaWrap').style.display = t === 'warranty' ? 'block' : 'none';
-  const m = scanDir === 'in' ? 'Bringing back: every scan comes OFF this job until you switch to Taking out.'
+  const m = scanDir === 'in' ? 'Bringing back: every scan comes OFF this job and goes ' + (backTo === 'van' ? 'onto YOUR VAN' : 'on the SHELF') + ', until you switch to Taking out.'
     : { supplies: 'SHOP SUPPLIES: every scan is recorded but not billed to this job, until you change it.',
         vanrestock: 'VAN RESTOCK: every scan goes onto your van and is not billed, until you change it.',
         warranty: 'WARRANTY: the next scan is not billed. This resets after one scan.' }[t];
@@ -1446,17 +1468,16 @@ function recordReturn(prod, qty) {
       Barcode: p.barcode || prod.barcode || '', Model: p.model, ProductName: p.name || prod.name || '',
       Qty: String(-take), UnitCost: String(p.cost || 0), UnitPrice: String(p.price || 0),
       Installer: activeInstaller || '', ScannedAt: new Date().toISOString(),
-      // Off the job and into the van, not magically back onto the shelf. It gets to
-      // the shelf when someone unloads, which is a separate scan at the shop.
-      FromLocation: 'job', ToLocation: vanKey(),
+      // The shelf unless they said it is staying on the van, where it is unloaded later.
+      FromLocation: 'job', ToLocation: backTo === 'van' ? vanKey() : 'warehouse',
       QboStatus: p.qboStatus === 'skipped' ? 'skipped' : 'pending',
       Notes: noQuoteLabel ? 'No-quote job: ' + noQuoteLabel : ''
     });
   }
-  const rows = addRows(list);
+  const rows = addRows(list), where = backTo === 'van' ? 'Now on your van. Unload it on the Van tab.' : 'Put it back on the shelf.';
   afterScan();
-  if (asked > qty) scanResult(true, 'Returned ' + label + ' ×' + qty + ', not ' + asked, 'Only ' + qty + ' went out on this job.', rows);
-  else scanResult(false, '✓ Returned ' + label + ' ×' + qty, 'Now on your van. Unload it on the Van tab.', rows);
+  if (asked > qty) scanResult(true, 'Returned ' + label + ' ×' + qty + ', not ' + asked, 'Only ' + qty + ' went out on this job. ' + where, rows);
+  else scanResult(false, '✓ Returned ' + label + ' ×' + qty, where, rows);
 }
 
 /* Undo is for a mistake: the product goes back to where it came from, not onto the van. */
