@@ -167,6 +167,7 @@
     <button data-view="van">Van</button>
     <button data-view="exceptions">Loose ends <span id="excCount" class="exc-count" style="display:none"></span></button>
     <button data-view="recent">Recent</button>
+    <button data-view="billing" id="navBilling" style="display:none">Billing</button>
     <button data-view="check">Check</button>
     <button data-view="setup">Setup</button>
   </div>
@@ -332,6 +333,20 @@
   <div class="panel"><div id="recentList"></div></div>
 </div></div>
 
+<!-- BILLING -->
+<div id="view-billing" class="view"><div class="wrap">
+  <h1 class="page">Billing</h1>
+  <p class="page-sub">Labour and anything else that cannot be scanned. A click bills on the next morning run and can be undone until then. Nothing is sent to a client from here.</p>
+  <div id="billErr" class="chk-result bad" style="display:none;margin-bottom:12px;font-weight:600" role="alert"></div>
+  <div style="display:flex;gap:8px;margin-bottom:8px;flex-wrap:wrap">
+    <input id="billSearch" placeholder="Find a job: number or client" autocomplete="off" style="flex:1;min-width:180px" oninput="renderBilling()">
+    <button class="btn btn-ghost btn-sm" id="billToggle" onclick="billToggleAll()">Show finished jobs</button>
+    <button class="btn btn-ghost btn-sm" onclick="loadBilling()">Refresh</button>
+  </div>
+  <p id="billWho" style="font-size:12px;color:var(--text3);margin-bottom:12px"></p>
+  <div id="billBody"></div>
+</div></div>
+
 <!-- BARCODE CHECK -->
 <div id="view-check" class="view"><div class="wrap">
   <h1 class="page">Barcode check</h1>
@@ -387,6 +402,16 @@
       <button class="btn" id="btnApplyModels" onclick="applyModels()" disabled>Apply</button>
     </div>
     <div id="mapResult" style="margin-top:12px"></div>
+  </div>
+</div></div>
+
+<!-- BILLING CONFIRM MODAL -->
+<div id="modalBill" class="modal-bg"><div class="modal" style="max-height:90vh;overflow:auto">
+  <h3 id="bcTitle"></h3>
+  <div id="bcText" style="color:var(--text2);font-size:13px;line-height:1.5;margin-bottom:16px"></div>
+  <div class="row">
+    <button class="btn btn-ghost" onclick="billClose()">Cancel</button>
+    <button class="btn" onclick="billConfirm()">Yes, bill it</button>
   </div>
 </div></div>
 
@@ -911,6 +936,7 @@ async function afterSignIn() {
     loadOutbox();
     renderAlarm();
     checkColumns().then(() => kick(0));
+    checkBillingAccess();
     await loadProducts();
     // The name is only remembered for the day. A shared scanner left on yesterday's name
     // would put this morning's pulls on the wrong person.
@@ -937,6 +963,7 @@ function show(v) {
   if (v === 'exceptions') loadExceptions();
   if (v === 'van') loadVan();
   if (v === 'check') openCheck();
+  if (v === 'billing') loadBilling();
   if (v === 'setup') { checkLists(); showProdStats(); }
   if (v === 'scan') setTimeout(() => document.getElementById('scanBox')?.focus(), 60);
 }
@@ -2396,6 +2423,251 @@ async function loadCheckCatalog(input) {
   const f = input.files[0];
   input.value = '';
   if (f) setCheckCatalog(await f.text(), f.name);
+}
+
+/* ---------- billing ----------
+   For what cannot be scanned: labour by stage, freight, levies. This page only records what
+   somebody clicked. The billing run (art-billing) works out what is owing and makes the invoice
+   the next morning, so a click can be taken back until then.
+
+   The tab is hidden from anyone who cannot read FulfillMarks, or is not in the list of people
+   the billing run keeps in FulfillCharges. That is only tidiness: the run itself ignores a
+   click by anybody else, whatever this page shows them.
+
+   FulfillMarks is only ever added to; the newest mark for a thing wins. FulfillCharges is
+   written by the billing run and only read here. Keep billState in step with readMarks in
+   art-billing/labour.mjs. */
+
+const BILL = { charges: 'FulfillCharges', marks: 'FulfillMarks' };
+const STAGES = { prewire: 'Pre-wire', finish: 'Finish', complete: 'Job' };
+let billJobs = [], billCharges = [], billMarks = [], billOpen = null, billAll = false, billBusy = false, billErr = '', billPending = null;
+
+async function checkBillingAccess() {
+  let ok = false;
+  try {
+    await getItems(BILL.marks, null, { top: 1, pageAll: false });
+    const row = (await getItems(BILL.charges, "fields/JobKey eq '_people'"))[0], a = msalInstance.getAllAccounts()[0];
+    const list = String((row && row.fields && row.fields.Descr) || '').toLowerCase().split(/\s+/).filter(Boolean);
+    ok = !list.length || list.includes(String((a && a.username) || '').toLowerCase());
+  } catch (e) { /* no access, or not set up */ }
+  document.getElementById('navBilling').style.display = ok ? '' : 'none';
+}
+
+function signedInName() { const a = msalInstance && msalInstance.getAllAccounts()[0]; return (a && (a.name || a.username)) || ''; }
+function markFrom(i) { const f = i.fields || {}; return { n: Number(i.id) || 0, at: i.createdDateTime || f.MarkedAt || '', job: f.JobKey || '', what: f.What || '', target: f.Target || '', value: f.Value || '', by: f.MarkedBy || '' }; }
+const num = v => parseFloat(v) || 0;
+const money = n => '$' + (Math.round(n * 100) / 100).toLocaleString('en-CA', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+function chargeFrom(i) {
+  const f = i.fields || {};
+  return { id: i.id, job: f.JobKey || '', key: f.ChargeKey || '', stage: f.Stage || 'other', name: f.Model || '', desc: f.Descr || '', qty: num(f.Qty), unit: num(f.UnitPrice),
+           billed: num(f.Billed), docs: f.Docs || '', problem: f.Problem || '', sig: f.Sig || '' };
+}
+
+async function loadBilling() {
+  const el = document.getElementById('billBody');
+  if (!billJobs.length) el.innerHTML = '<div class="empty">Loading…</div>';
+  try {
+    const [j, c, m] = await Promise.all([getItems(LIST.jobs), getItems(BILL.charges), getItems(BILL.marks)]);
+    billJobs = j.map(i => ({ key: (i.fields || {}).EstimateId || (i.fields || {}).EstimateNumber || '', number: (i.fields || {}).EstimateNumber || '', customer: (i.fields || {}).CustomerName || '', status: (i.fields || {}).JobStatus || 'open' }))
+      .filter(x => x.key && x.status !== 'closed');
+    billCharges = c.map(chargeFrom);
+    billMarks = m.map(markFrom);
+    billErr = '';
+  } catch (e) { billErr = 'Could not load: ' + e.message; }
+  renderBilling();
+}
+
+/* What is on for one job. Marked on twice keeps the first. */
+function billState(key) {
+  const s = { type: 'progress', stages: {}, lines: {}, handled: {} };
+  for (const m of billMarks.filter(x => x.job === key).sort((a, b) => new Date(a.at) - new Date(b.at) || a.n - b.n)) {
+    if (m.what === 'type') { if (m.value === 'oneday' || m.value === 'progress') s.type = m.value; continue; }
+    if (m.what === 'handled') { s.handled[m.target] = m.value; continue; }
+    const t = m.what === 'stage' ? s.stages : m.what === 'line' ? s.lines : null;
+    if (!t) continue;
+    if (m.value !== 'on') delete t[m.target]; else if (!t[m.target]) t[m.target] = m;
+  }
+  return s;
+}
+
+function billView(job) {
+  const st = billState(job.key), mine = billCharges.filter(c => c.job === job.key), oneday = st.type === 'oneday';
+  const isOn = c => c.stage === 'other' ? st.lines[c.key] : st.stages[oneday ? 'complete' : c.stage];
+  const left = c => Math.max(0, c.qty - c.billed), itemOf = c => c.key.split('|')[0];
+  const flagged = mine.filter(c => c.problem && !(c.sig && st.handled[itemOf(c)] === c.sig));
+  const open = mine.filter(c => left(c) > 1e-6), waiting = open.filter(isOn);
+  return { job, st, mine, oneday, isOn, left, itemOf, flagged, open, waiting };
+}
+
+function renderBilling() {
+  const el = document.getElementById('billBody'), q = document.getElementById('billSearch').value.trim().toLowerCase();
+  document.getElementById('billErr').style.display = billErr ? 'block' : 'none';
+  document.getElementById('billErr').textContent = billErr;
+  document.getElementById('billWho').textContent = signedInName() ? 'Clicks are recorded as ' + signedInName() : '';
+  document.getElementById('billToggle').textContent = billAll ? 'Hide finished jobs' : 'Show finished jobs';
+  const views = billJobs.map(billView).filter(v => !q || (v.job.number + ' ' + v.job.customer).toLowerCase().includes(q))
+    .filter(v => billAll || q || v.job.key === billOpen || v.open.length || v.flagged.length || (v.oneday && !v.st.stages.complete))
+    .sort((a, b) => (b.flagged.length > 0) - (a.flagged.length > 0) || String(b.job.number).localeCompare(String(a.job.number), undefined, { numeric: true }));
+  if (!views.length) { el.innerHTML = '<div class="empty">' + (q ? 'No job matches that.' : 'Nothing left to bill.') + '</div>'; return; }
+  el.innerHTML = views.map(v => {
+    const tags = [];
+    if (v.flagged.length) tags.push('<span class="tag t-short">Needs a look</span>');
+    if (v.oneday) tags.push('<span class="tag t-open">One-day</span>');
+    if (v.waiting.length) tags.push('<span class="tag t-picked">Bills next morning</span>');
+    if (v.mine.length && !v.open.length) tags.push('<span class="tag t-done">Labour all billed</span>');
+    const isOpen = v.job.key === billOpen;
+    return '<div class="panel"><div class="panel-head tappable" style="cursor:pointer;margin-bottom:' + (isOpen ? 12 : 0) + 'px" data-job="' + esc(v.job.key) + '" onclick="billToggleJob(this.dataset.job)">' +
+      '<span class="panel-title mono">' + esc(v.job.number) + '</span><span style="color:var(--text2)">' + esc(v.job.customer) + '</span><span class="spacer"></span>' + tags.join(' ') + '</div>' +
+      (isOpen ? billDetail(v) : '') + '</div>';
+  }).join('');
+}
+
+function billToggleJob(key) { billOpen = billOpen === key ? null : key; renderBilling(); }
+function billToggleAll() { billAll = !billAll; renderBilling(); }
+
+function billWhen(m) { const d = new Date(m.at); return esc(m.by || 'Somebody') + ', ' + (isNaN(d) ? '' : d.toLocaleString('en-CA', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })); }
+
+function billLine(v, c, tick) {
+  const on = v.isOn(c), all = v.left(c) <= 1e-6, gone = c.qty <= 0;
+  const state = gone ? 'off the estimate' : all ? 'billed' : c.billed > 0 ? c.billed + ' of ' + c.qty + ' billed' : on ? 'bills next morning' : '';
+  return '<div class="jobline">' + (tick ? '<input type="checkbox" style="width:22px;height:22px;flex:0 0 auto" aria-label="Bill ' + esc(c.name) + '"' + (on || all ? ' checked' : '') + (c.billed > 0 || gone ? ' disabled' : '') +
+      ' data-key="' + esc(c.key) + '" onchange="billTick(this.dataset.key, this.checked)">' : '') +
+    '<div class="jobline-main"><div class="jobline-model">' + esc(c.name) + '</div>' + (c.desc && c.desc !== c.name ? '<div class="jobline-name">' + esc(c.desc) + '</div>' : '') +
+      (c.docs ? '<div class="jobline-name">' + esc(c.docs) + '</div>' : '') + '</div>' +
+    '<div style="text-align:right"><div class="jobline-qty">' + esc(c.qty) + ' × ' + money(c.unit) + '</div><div style="font-size:11.5px" class="' + (all ? 'qty-done' : on ? 'qty-part' : 'qty-none') + '">' + (state || money(c.qty * c.unit)) + '</div></div></div>';
+}
+
+function billStage(v, stage, lines, title) {
+  const on = v.st.stages[stage], billed = lines.some(c => c.billed > 0), name = STAGES[stage];
+  const label = stage === 'complete' ? 'Job complete' : name + ' done';
+  const todo = lines.filter(c => v.left(c) > 1e-6);
+  let foot;
+  if (on) {
+    foot = '<span class="tag t-done">' + esc(label) + '</span> <span style="font-size:12px;color:var(--text3)">' + billWhen(on) + '</span><span class="spacer"></span>' +
+      (billed || (stage === 'complete' && !todo.length && lines.length) ? '' : '<button class="btn btn-ghost btn-sm" onclick="billUndo(\'' + stage + '\')">Undo</button>');
+  } else foot = '<button class="btn" onclick="billAsk(\'' + stage + '\')">' + esc(label) + '</button>';
+  return '<div style="border:1px solid var(--border);border-radius:var(--radius);padding:12px;margin-bottom:10px"><div style="font-weight:700;margin-bottom:4px">' + esc(title) + '</div>' +
+    (lines.map(c => billLine(v, c)).join('') || '<div style="font-size:12.5px;color:var(--text3);padding:6px 0">No labour on the estimate.</div>') +
+    '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:10px">' + foot + '</div></div>';
+}
+
+function billDetail(v) {
+  const L = s => v.mine.filter(c => c.stage === s), other = L('other');
+  const asked = new Set();
+  const problems = v.flagged.map(c => {
+    const k = c.sig ? v.itemOf(c) : c.key;
+    if (asked.has(k + c.problem)) return '';
+    asked.add(k + c.problem);
+    return '<div style="border:1px solid var(--accent);background:var(--accent-dim);border-radius:var(--radius);padding:10px 12px;margin-bottom:10px;font-size:13px"><b>Needs a look:</b> ' + esc(c.problem) +
+      (c.sig ? '<div style="margin-top:8px"><button class="btn btn-sm" data-item="' + esc(k) + '" data-sig="' + esc(c.sig) + '" onclick="billHandled(this.dataset.item, this.dataset.sig)">Handled</button></div>' : '') + '</div>';
+  }).join('');
+  const typeBtn = (t, label) => '<button class="btn btn-sm' + (v.st.type === t ? '' : ' btn-ghost') + '" onclick="billType(\'' + t + '\')">' + label + '</button>';
+  return problems + '<div style="display:flex;gap:8px;margin-bottom:6px;flex-wrap:wrap">' + typeBtn('progress', 'Progress job') + typeBtn('oneday', 'One-day job') + '</div>' +
+    '<p style="font-size:12.5px;color:var(--text3);margin-bottom:12px">' + (v.oneday
+      ? 'Nothing on this job bills until <b>Job complete</b>. Then all of it goes on one invoice for the client.'
+      : 'Product bills the morning after it is scanned. Labour bills the morning after its stage is done.') + '</p>' +
+    (v.oneday ? billStage(v, 'complete', [...L('prewire'), ...L('finish')], 'Labour')
+      : (L('prewire').length ? billStage(v, 'prewire', L('prewire'), 'Pre-wire') : '') + (L('finish').length ? billStage(v, 'finish', L('finish'), 'Finish') : '')) +
+    (other.length ? '<div style="border:1px solid var(--border);border-radius:var(--radius);padding:12px"><div style="font-weight:700">Other lines</div>' +
+      '<div style="font-size:12px;color:var(--text3);margin-bottom:2px">' + (v.oneday ? 'Bill with Job complete.' : 'Tick a line when it should be billed.') + '</div>' + other.map(c => billLine(v, c, true)).join('') + '</div>' : '') +
+    (!v.mine.length ? '<div class="empty">No labour or other charges found on this estimate yet.</div>' : '');
+}
+
+/* Every click is written straight to SharePoint, and the screen changes only once it is there. */
+async function billWrite(marks, done) {
+  if (billBusy) return false;
+  billBusy = true; billErr = '';
+  const by = signedInName();
+  let saved = 0;
+  try {
+    for (const m of marks) {
+      const f = { Title: (m.job + ' ' + m.what + ' ' + m.target + ' ' + m.value).slice(0, 250), JobKey: m.job, What: m.what, Target: m.target, Value: m.value, MarkedBy: by, MarkedAt: new Date().toISOString() };
+      const r = await createItem(BILL.marks, f);
+      if (!r || !r.id) throw new Error('SharePoint gave no answer');
+      billMarks.push(markFrom({ id: r.id, createdDateTime: r.createdDateTime || f.MarkedAt, fields: f }));
+      saved++;
+    }
+    toast('✓ ' + done);
+    return true;
+  } catch (e) {
+    billErr = 'NOT SAVED' + (saved ? ' (' + saved + ' of ' + marks.length + ' were)' : '') + ': ' + e.message + '. Check the job below and click again.';
+    alarmSound();
+    // It may have been saved with the answer lost, so show what is really there.
+    try { billMarks = (await getItems(BILL.marks)).map(markFrom); } catch (x) { /* keep what we had */ }
+    return false;
+  } finally { billBusy = false; renderBilling(); }
+}
+
+// The run may have billed this since the page was opened.
+async function billFresh(key) {
+  const rows = (await getItems(BILL.charges, "fields/JobKey eq '" + odata(key) + "'")).map(chargeFrom);
+  billCharges = billCharges.filter(c => c.job !== key).concat(rows);
+}
+
+async function billOpenView() {
+  const job = billJobs.find(j => j.key === billOpen);
+  if (!job || billBusy) return null;
+  try { await billFresh(job.key); }
+  catch (e) { billErr = 'Nothing was changed: ' + e.message; alarmSound(); renderBilling(); return null; }
+  return billView(job);
+}
+
+async function billAsk(stage) {
+  const v = await billOpenView();
+  if (!v) return;
+  const oneday = stage === 'complete', lines = v.mine.filter(c => v.left(c) > 1e-6 && (oneday ? c.stage !== 'other' : c.stage === stage));
+  const others = oneday ? v.mine.filter(c => c.stage === 'other' && v.left(c) > 1e-6) : [];
+  billPending = { stage, job: v.job, others };
+  document.getElementById('bcTitle').textContent = v.job.number + ': ' + (oneday ? 'job complete?' : STAGES[stage] + ' done?');
+  const total = lines.reduce((n, c) => n + v.left(c) * c.unit, 0);
+  document.getElementById('bcText').innerHTML = (lines.length
+    ? '<div style="margin-bottom:8px">This bills on the next morning run:</div>' + lines.map(c => '<div class="jobline"><div class="jobline-main jobline-model">' + esc(c.name) + '</div><div class="jobline-qty">' + esc(Math.round(v.left(c) * 1000) / 1000) + ' × ' + money(c.unit) + '</div></div>').join('') +
+      '<div style="text-align:right;font-weight:700;margin-top:8px">' + money(total) + ' plus tax</div>'
+    : 'There is no labour left to bill here.') +
+    (others.length ? '<div style="margin:12px 0 4px">Also bill:</div>' + others.map((c, i) => '<label class="jobline" style="cursor:pointer"><input type="checkbox" class="bc-other" data-i="' + i + '" checked style="width:20px;height:20px;flex:0 0 auto"><span class="jobline-main jobline-model">' + esc(c.name) + '</span><span class="jobline-qty">' + money(v.left(c) * c.unit) + '</span></label>').join('') : '') +
+    (oneday ? '<div style="margin-top:10px">Everything scanned on the job goes on the same invoice.</div>' : '');
+  document.getElementById('modalBill').classList.add('show');
+}
+function billClose() { billPending = null; document.getElementById('modalBill').classList.remove('show'); }
+
+async function billConfirm() {
+  const p = billPending;
+  if (!p) return;
+  const st = billState(p.job.key), marks = [];
+  document.querySelectorAll('.bc-other').forEach(x => {
+    const c = p.others[Number(x.dataset.i)], on = !!st.lines[c.key];
+    if (x.checked !== on) marks.push({ job: p.job.key, what: 'line', target: c.key, value: x.checked ? 'on' : 'off' });
+  });
+  marks.push({ job: p.job.key, what: 'stage', target: p.stage, value: 'on' });
+  billClose();
+  await billWrite(marks, p.stage === 'complete' ? 'Job complete' : STAGES[p.stage] + ' done');
+}
+
+async function billUndo(stage) {
+  const v = await billOpenView();
+  if (!v) return;
+  if (v.mine.some(c => c.billed > 0 && (stage === 'complete' ? c.stage !== 'other' : c.stage === stage))) { toast('Already billed, so it needs a credit memo', true); renderBilling(); return; }
+  await billWrite([{ job: v.job.key, what: 'stage', target: stage, value: 'off' }], 'Undone');
+}
+
+async function billTick(key, on) {
+  const v = await billOpenView();
+  if (!v) { renderBilling(); return; }
+  const c = v.mine.find(x => x.key === key);
+  if (!c || c.billed > 0) { toast('Already billed or no longer on the estimate', true); renderBilling(); return; }
+  await billWrite([{ job: v.job.key, what: 'line', target: key, value: on ? 'on' : 'off' }], on ? 'Bills next morning' : 'Undone');
+}
+
+async function billType(t) {
+  const v = await billOpenView();
+  if (!v || v.st.type === t) return;
+  await billWrite([{ job: v.job.key, what: 'type', target: '', value: t }], t === 'oneday' ? 'One-day job' : 'Progress job');
+}
+
+async function billHandled(item, sig) {
+  const v = await billOpenView();
+  if (!v) return;
+  await billWrite([{ job: v.job.key, what: 'handled', target: item, value: sig }], 'Marked handled');
 }
 
 /* ---------- setup ---------- */
