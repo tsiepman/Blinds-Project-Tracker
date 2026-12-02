@@ -1120,15 +1120,49 @@ async function copyAlarm() {
 
 function parseSecurtekExport(raw) {
   const rows = parseDelimitedSB(raw.trim());
-  const hIdx = rows.findIndex(r => norm2(r[0]) === 'customer' && r.some(c => norm2(c) === 'payment type'));
+  /* Columns are found by their headings, not by position. SecurTek dropped the Payment
+     Type column from the Dec 2026 statement, which moved everything after Customer one
+     place left -- read by position, Manitou ID landed in the Cust # slot and every month
+     block was off by one, so rates and balances came out quietly wrong. */
+  const PAY = /^payment\s*type$/, MANITOU = /^manitou/, CUST = /^cust(omer)?\s*(#|no\.?|num(ber)?)$/;
+  const hIdx = rows.findIndex(r => norm2(r[0]) === 'customer' && r.some(c => PAY.test(norm2(c)) || MANITOU.test(norm2(c)) || CUST.test(norm2(c))));
   if (hIdx < 0) {
     // Name what was actually loaded: the collections call list and the B&C statement look
     // alike in a file picker, and "nothing happened" is a miserable way to find out.
     const firstLine = (rows[0] || []).filter(Boolean).join(' ').slice(0, 80);
-    return { error: 'This does not look like the Billing & Collections statement — it has no "Customer" and "Payment Type" columns.' +
+    return { error: 'This does not look like the Billing & Collections statement — it has no header row with "Customer" and "Cust #" columns.' +
       (firstLine ? ' The file starts with: “' + firstLine + '”.' : '') +
       ' Load the monthly B&C workbook from SecurTek instead.' };
   }
+
+  const head = rows[hIdx].map(norm2);
+  const payCol = head.findIndex(h => PAY.test(h));
+  const manCol = head.findIndex(h => MANITOU.test(h));
+  const custCol = head.findIndex(h => CUST.test(h));
+  // Every month is a 4-column block -- Billed, Coll & Pd, Current Month Owing, Balance --
+  // and each one starts at a column headed "Billed". Taken from the heading row rather
+  // than counted along the data row, because Excel pads data rows out with empty columns.
+  const billedIdx = head.reduce((a, h, i) => (h === 'billed' ? a.concat(i) : a), []);
+  // No "Billed" headings at all: count 4-column blocks from just after the last ID column,
+  // which is how the statement was read before headings were used.
+  if (!billedIdx.length && custCol >= 0) {
+    const last = Math.max(payCol, manCol, custCol);
+    for (let i = last + 1; i + 3 < head.length; i += 4) billedIdx.push(i);
+  }
+  if (custCol < 0 || !billedIdx.length) {
+    return { error: 'The Billing & Collections statement has changed shape — ' +
+      (custCol < 0 ? 'there is no "Cust #" column' : 'there are no "Billed" month columns') +
+      '. Nothing was imported. Send the file to whoever maintains this page.' };
+  }
+  // The month names sit in the row above the headings. If they do not read as months the
+  // last-paid dates would all be blank, so stop rather than import half-understood data.
+  const monthRow = rows[hIdx - 1] || [];
+  if (!monthNameToIso(monthRow[billedIdx[billedIdx.length - 1]] || '', 1)) {
+    return { error: 'Could not read the month names above the "Billed" columns, so the billing history cannot be dated. Nothing was imported.' };
+  }
+  // Without the Payment Type column, how each account pays and on which day is simply not
+  // in the file. Existing accounts keep what they have; new ones arrive with it blank.
+  const hasPay = payCol >= 0;
 
   // Existing accounts by SecurTek account number, so a re-import can repair rows rather
   // than only skip them -- needed the first time a column was added after an import ran.
@@ -1143,7 +1177,7 @@ function parseSecurtekExport(raw) {
     if (/^(subtotal|total)$/i.test(rawName)) break;
     if (!rawName || /^customer$/i.test(rawName)) continue;
 
-    const custNum = (r[3] || '').trim();
+    const custNum = (r[custCol] || '').trim();
     const accountId = custNum || null;
     const existing = accountId ? known.get(accountId) : null;
 
@@ -1153,23 +1187,15 @@ function parseSecurtekExport(raw) {
 
     // "EFTCRD 15th" carries both how they pay and the day: EFTCRD is a card on file,
     // EFTCHQ is pre-authorized debit off a chequing account, MANUAL is neither.
-    const payType = (r[1] || '').trim();
+    const payType = hasPay ? (r[payCol] || '').trim() : '';
     const dayMatch = /(\d{1,2})(st|nd|rd|th)/i.exec(payType);
-    const billDay = dayMatch ? Number(dayMatch[1]) : 1;
-    const method = /EFTCRD/i.test(payType) ? 'Credit card'
+    const billDay = hasPay ? (dayMatch ? Number(dayMatch[1]) : 1) : (Number(existing && existing.BillDay) || 1);
+    const method = !hasPay ? ((existing && existing.PaymentMethod) || '')
+      : /EFTCRD/i.test(payType) ? 'Credit card'
       : /EFTCHQ/i.test(payType) ? 'Pre-authorized debit'
       : /MANUAL/i.test(payType) ? 'Manual' : '';
 
-    const manitouId = (r[2] || '').trim();
-
-    // Billed is the first column of each repeating 4-column month block, and every block
-    // starts counting from column 4 -- Dec's Billed is 4, Jan's is 8, and so on. Anchoring
-    // the scan at 4 (rather than working backward from the row's own length) matters
-    // because Excel pads every row out to the widest row in the sheet with empty trailing
-    // columns, so "the last 4 columns" is usually padding, not August, and landed one
-    // column group off -- silently picking up a Current Month Owing figure as the rate.
-    const billedIdx = [];
-    for (let i = 4; i + 3 < r.length; i += 4) billedIdx.push(i);
+    const manitouId = manCol >= 0 ? (r[manCol] || '').trim() : '';
 
     // Which month-blocks carry a charge, and what it was. The SPACING between them is the
     // billing cycle: every month, every third month, or once in the window.
@@ -1216,7 +1242,7 @@ function parseSecurtekExport(raw) {
        Someone invoiced every month who has paid nothing since March is nine months behind,
        and anchoring on the billing made them look up to date. "Coll & Pd" is the second
        column of each block -- what was actually collected. */
-    const monthOf = block => monthNameToIso((rows[hIdx - 1] || [])[billedIdx[block]] || '', billDay);
+    const monthOf = block => monthNameToIso(monthRow[billedIdx[block]] || '', billDay);
     let lastCycle = '';
     for (let k = billedIdx.length - 1; k >= 0; k--) {
       if (moneyNum(r[billedIdx[k] + 1]) > 0) { lastCycle = monthOf(k); break; }
@@ -1245,7 +1271,8 @@ function parseSecurtekExport(raw) {
       LastPaidCycle: lastCycle, LastResult: flag === 'unpaid' ? '' : flag,
       Note: 'Imported from the SecurTek statement' + (custNum ? ' (Cust # ' + custNum + ')' : '') +
         ' — billed ' + freq + (method ? ' by ' + method.toLowerCase() : '') + '.' +
-        (owesText ? ' Statement flagged: ' + owesText + '.' : '')
+        (owesText ? ' Statement flagged: ' + owesText + '.' : '') +
+        (!hasPay && !method ? ' Payment method was not on the statement; set it by hand.' : '')
     };
 
     if (existing) {
@@ -1253,6 +1280,8 @@ function parseSecurtekExport(raw) {
       // typically because a column was added after the first import and never filled in.
       const changes = {};
       for (const k of ['BillingFrequency', 'PaymentMethod', 'MonthlyRate', 'BillDay', 'StationAccountId', 'LastPaidCycle', 'Balance', 'LastResult']) {
+        if (!hasPay && (k === 'PaymentMethod' || k === 'BillDay')) continue;   // not in this file, so not a change
+        if (k === 'StationAccountId' && !manitouId) continue;                 // a blank cell never wipes a stored ID
         if (String(existing[k] ?? '') !== String(record[k] ?? '')) changes[k] = record[k];
       }
       if (Object.keys(changes).length) update.push({ itemId: existing.itemId, name, changes });
@@ -1288,6 +1317,11 @@ function norm2(s) { return String(s ?? '').trim().toLowerCase(); }
 // The row above the column headers labels each month block: "December-25", "August-26".
 const MONTH_NAMES = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december'];
 function monthNameToIso(label, day) {
+  const dd = String(Math.min(28, Number(day) || 1)).padStart(2, '0');
+  if (/^\d{5}(\.\d+)?$/.test(String(label || '').trim())) {
+    const d = new Date(Date.UTC(1899, 11, 30) + Math.floor(Number(label)) * 86400000);
+    return d.getUTCFullYear() + '-' + String(d.getUTCMonth() + 1).padStart(2, '0') + '-' + dd;
+  }
   const m = /([A-Za-z]+)[\s-]+(\d{2,4})/.exec(String(label || '').trim());
   if (!m) return '';
   const mi = MONTH_NAMES.indexOf(m[1].toLowerCase());
@@ -1331,7 +1365,8 @@ function sheetToCsv(wb) {
   let tx = null;
   for (const name of wb.SheetNames) {
     const csv = XLSX.utils.sheet_to_csv(wb.Sheets[name]);
-    if (/payment\s*type/i.test(csv)) return csv;
+    // The statement stopped carrying "Payment Type" in Dec 2026, so its other headings count too.
+    if (/payment\s*type/i.test(csv) || (/manitou\s*id/i.test(csv) && /cust\s*#/i.test(csv) && !/transmitter\s*#/i.test(csv))) return csv;
     if (/transmitter\s*#/i.test(csv)) tx = csv;
   }
   return tx || XLSX.utils.sheet_to_csv(wb.Sheets[wb.SheetNames[0]]);
