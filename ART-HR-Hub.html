@@ -520,9 +520,9 @@ const M={
   },
   vehicles:{
     from:f=>({id:f.AppKey||uid(),name:f.Title||"",unit:f.Unit||"",plate:f.Plate||"",year:+f.Year||0,
-      odo:+f.Odo||0,driver:f.Driver||"",regDue:f.RegDue||"",insDue:f.InsDue||"",safetyDue:f.SafetyDue||"",tires:f.Tires||"summer"}),
+      odo:+f.Odo||0,driver:f.Driver||"",regDue:f.RegDue||"",insDue:f.InsDue||"",safetyDue:f.SafetyDue||"",tires:f.Tires||"summer",vin:f.Vin||""}),
     to:r=>({Title:r.name,AppKey:r.id,Unit:r.unit,Plate:r.plate,Year:r.year,Odo:r.odo,Driver:r.driver,
-      RegDue:r.regDue,InsDue:r.insDue,SafetyDue:r.safetyDue,Tires:r.tires})
+      RegDue:r.regDue,InsDue:r.insDue,SafetyDue:r.safetyDue,Tires:r.tires,...(r.vin?{Vin:r.vin}:{})})
   },
   service:{
     from:f=>({id:f.AppKey||uid(),vehId:f.VehId||"",type:f.SvcType||"",date:f.SvcDate||"",odo:+f.Odo||0,cost:f.Cost||"",note:f.Note||""}),
@@ -1816,7 +1816,8 @@ function vVehicles(){
     return `<div class="card"><div class="hd"><h3>${esc(v.name)}</h3>
         <span class="sm2" style="margin-left:auto">${esc(v.plate)}</span></div>
       <div class="bd">
-        <div class="sm2" style="margin-bottom:9px">${v.year} ${esc(v.unit)} · ${esc(empName(v.driver))}</div>
+        <div class="sm2" style="margin-bottom:${v.vin?3:9}px">${v.year} ${esc(v.unit)} · ${esc(empName(v.driver))}</div>
+        ${v.vin?`<div class="mini num" style="margin-bottom:9px;letter-spacing:.04em">VIN ${esc(v.vin)}</div>`:""}
         <div style="font-family:var(--disp);font-size:26px;font-weight:600" class="num">${v.odo.toLocaleString()} <span style="font-size:13px;color:var(--muted)">km</span></div>
         <div style="margin:11px 0 4px" class="eyebrow">Oil change</div>
         <div class="pbar"><i style="width:${pct}%;background:${due?"var(--red)":"var(--ok)"}"></i></div>
@@ -2097,7 +2098,7 @@ function checkIn(id){
   commit("Checked in");
 }
 function openVeh(id){
-  const v=id?db.vehicles.find(x=>x.id===id):{name:"",unit:"",plate:"",year:new Date().getFullYear(),odo:0,driver:"",regDue:"",insDue:"",safetyDue:"",tires:"summer"};
+  const v=id?db.vehicles.find(x=>x.id===id):{name:"",unit:"",plate:"",vin:"",year:new Date().getFullYear(),odo:0,driver:"",regDue:"",insDue:"",safetyDue:"",tires:"summer"};
   mo(id?"Edit vehicle":"Add vehicle",`
     <div class="grid g2" style="gap:11px">
       <label class="f"><span class="lb">Name</span><input type="text" id="v_name" value="${esc(v.name)}" placeholder="Van 1"></label>
@@ -2105,6 +2106,8 @@ function openVeh(id){
     <div class="grid g2" style="gap:11px">
       <label class="f"><span class="lb">Plate</span><input type="text" id="v_plate" value="${esc(v.plate)}"></label>
       <label class="f"><span class="lb">Year</span><input type="number" id="v_year" value="${v.year}"></label></div>
+    <label class="f"><span class="lb">VIN</span><input type="text" id="v_vin" value="${esc(v.vin||"")}" maxlength="17" autocomplete="off" spellcheck="false"
+      style="font-family:var(--mono,monospace);text-transform:uppercase;letter-spacing:.04em" placeholder="17 characters, on the dash or the driver's door"></label>
     <div class="grid g2" style="gap:11px">
       <label class="f"><span class="lb">Odometer (km)</span><input type="number" id="v_odo" value="${v.odo}"></label>
       <label class="f"><span class="lb">Assigned to</span><select id="v_drv"><option value="">—</option>${empOpts(v.driver)}</select></label></div>
@@ -2116,7 +2119,10 @@ function openVeh(id){
 }
 function saveVeh(id){
   if(!val("v_name").trim()){toast("Name the vehicle");return;}
-  const o={name:val("v_name"),unit:val("v_unit"),plate:val("v_plate"),year:+val("v_year"),odo:+val("v_odo"),
+  // A VIN is 17 letters and digits and never uses I, O or Q, which are too easily read as 1 and 0.
+  const vin=val("v_vin").replace(/[\s-]/g,"").toUpperCase();
+  if(vin&&!/^[A-HJ-NPR-Z0-9]{17}$/.test(vin)&&!confirm("That VIN is "+vin.length+" characters"+(/[IOQ]/.test(vin)?" and has an I, O or Q, which a VIN never does":"")+". A VIN is 17. Save it anyway?"))return;
+  const o={name:val("v_name"),vin,unit:val("v_unit"),plate:val("v_plate"),year:+val("v_year"),odo:+val("v_odo"),
            driver:val("v_drv"),regDue:val("v_reg"),insDue:val("v_ins"),safetyDue:val("v_saf")};
   if(id)Object.assign(db.vehicles.find(x=>x.id===id),o); else db.vehicles.push({id:uid(),tires:"summer",...o});
   modal=null; commit("Saved");
