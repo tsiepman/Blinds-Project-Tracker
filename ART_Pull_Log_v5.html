@@ -349,7 +349,9 @@
     <button class="btn btn-ghost btn-sm" onclick="loadBilling()">Refresh</button>
   </div>
   <p id="billWho" style="font-size:12px;color:var(--text3);margin-bottom:12px"></p>
+  <div id="billService"></div>
   <div id="billBody"></div>
+  <div id="billSupplies"></div>
 </div></div>
 
 <!-- BARCODE CHECK -->
@@ -1422,11 +1424,13 @@ function addRows(list) {
   return rows;
 }
 
-const NOT_BILLED = ['supplies', 'vanrestock', 'warranty', 'vanreturn', 'wireread'];
+// Supplies are never billed to anybody, but the run takes them off stock.
+const NOT_BILLED = ['vanrestock', 'warranty', 'vanreturn', 'wireread'];
 function pullFields(prod, o) {
   return {
     Title: prod.model || prod.barcode || '(no model)',
-    JobKey: (o.type === 'supplies' || o.type === 'vanrestock') ? '' : o.key,
+    // No job, except that a test made on a test-company job has to stay in the test company.
+    JobKey: o.type === 'supplies' ? (String(o.key || '').startsWith('SBX-') ? 'SBX-SUPPLIES' : '') : o.type === 'vanrestock' ? '' : o.key,
     PullType: o.type,
     Barcode: prod.barcode || '', Model: prod.model || '', ProductName: prod.name || '',
     Qty: String(o.qty), UnitCost: String(prod.cost || 0), UnitPrice: String(o.price || 0),
@@ -2062,7 +2066,7 @@ const WIRE = {
   INTERFLEX: 'INTERFLEXSD (RG59)', SERIALDIG: 'Serial Digital RG6', ZWIRE: 'Z224 Wire'
 };
 const WIRE_LOG = 'WireScanLog', WIRE_BOX = 'WireBoxStatus', WIRE_QUIET = 14, WIRE_SINCE = '2026-12-01';
-const WIRE_TYPES = ['wire', 'wirelost', 'wireread', 'noquote', 'undo'];
+const WIRE_TYPES = ['wire', 'wirelost', 'wireread', 'writeoff', 'noquote', 'undo'];
 let wireServer = [], wireReversed = new Set(), wireLoaded = false, wireMissing = [], wireStatusIds = new Map(), pendingWire = null, myJobs = [];
 
 /* A box label: CAT6-BOX12. Returns its code and D-Tools model, or null for anything else. */
@@ -2398,7 +2402,7 @@ async function loadExceptions() {
         p => jobName(p.jobKey) + (p.name ? ' · ' + p.name : ''), 'Identify') +
       section('Wire with no job', lostWire,
         'Feet that came off a box between two readings, where nobody could say which job. They are not billed or taken off stock until they are on a job.',
-        p => p.barcode, 'Put on a job') +
+        p => p.barcode, 'Put on a job', 'Write off') +
       quietSection(quiet) +
       section('Out with no customer', noQuote,
         'Service calls scanned against a name, not a QuickBooks customer. Until it is moved to a job, none of this can be invoiced.',
@@ -2414,7 +2418,7 @@ async function loadExceptions() {
   } catch (e) { el.innerHTML = '<div class="panel"><div class="empty">' + esc(e.message) + '</div></div>'; }
 }
 
-function section(title, rows, blurb, ctx, fix) {
+function section(title, rows, blurb, ctx, fix, off) {
   if (!rows.length) return '';
   return '<div class="panel"><div class="panel-head"><span class="panel-title">' + esc(title) +
     '</span><span class="spacer"></span><span class="tag t-short">' + rows.length + '</span></div>' +
@@ -2425,6 +2429,7 @@ function section(title, rows, blurb, ctx, fix) {
       '<td>×' + esc(p.left) + '</td>' +
       '<td>' + esc(p.installer) + ' ' + ageTag(ageDays(p.at)) + '</td>' +
       '<td style="text-align:right">' + (fix ? '<button class="btn btn-sm" onclick="openFix(\'' + esc(p.id) + '\')">' + fix + '</button> ' : '') +
+      (off ? '<button class="btn btn-ghost btn-sm" onclick="writeOff(\'' + esc(p.id) + '\')">' + off + '</button> ' : '') +
       '<button class="btn btn-ghost btn-sm" onclick="markHandled(\'' + esc(p.id) + '\')">Handled</button></td></tr>'
     ).join('') + '</tbody></table></div>';
 }
@@ -2454,6 +2459,26 @@ function staleSection(jobs) {
     '<table class="keep-cols"><tbody>' + jobs.map(j =>
       '<tr><td class="mono">' + esc(j.EstimateNumber || '—') + '</td><td>' + esc(j.CustomerName || '') + '</td>' +
       '<td>' + ageTag(ageDays(j.PickedAt)) + '</td></tr>').join('') + '</tbody></table></div>';
+}
+
+/* Wire nobody can place. Its cost goes to shrinkage the next morning. The first row is reversed and
+   a write-off recorded in its place, so it comes off the list for good and only once. */
+async function writeOff(id) {
+  const p = excRows.find(r => r.id === id);
+  if (!p) return;
+  const why = (prompt('Write off ' + p.left + ' ft of ' + p.model + '? Say why. Its cost becomes a loss, so try to find the job first.') || '').trim();
+  if (!why) { toast('Left on the list', true); return; }
+  try {
+    const own = [p, ...(await getItems(LIST.pulls, "fields/Reverses eq '" + odata(p.id) + "'")).map(i => pullFrom(i.fields || {}, i.id))];
+    const n = remaining(mergeRows(own, r => r.reverses === p.id)).get(p.id) || 0;
+    if (n <= 0) { toast('Already dealt with'); loadExceptions(); return; }
+    const note = ('Written off by ' + (activeInstaller || signedInName()) + ': ' + why).slice(0, 250);
+    enqueue(undoFields(p, n, note));
+    enqueue({ ...pullFields({ barcode: p.barcode, model: p.model, name: p.name, cost: p.cost }, { type: 'writeoff', key: '', qty: n, price: 0, from: p.from, to: 'consumed', installer: p.installer, notes: note }),
+      ...(readingFrom(p) ? { FeetBefore: p.fields.FeetBefore, FeetAfter: p.fields.FeetAfter, ScannedAt: p.at } : {}) });
+    okSound(); toast('✓ Written off');
+    loadExceptions();
+  } catch (e) { alarmSound(); toast('Nothing changed: ' + e.message, true); }
 }
 
 // Takes an item off the list, so it has to say why. The reason is what anyone reconciling
@@ -2760,7 +2785,7 @@ async function loadCheckCatalog(input) {
 
 const BILL = { charges: 'FulfillCharges', marks: 'FulfillMarks' };
 const STAGES = { prewire: 'Pre-wire', finish: 'Finish', complete: 'Job' };
-let billJobs = [], billCharges = [], billMarks = [], billOpen = null, billAll = false, billBusy = false, billErr = '', billPending = null;
+let billScans = [], billJobs = [], billCharges = [], billMarks = [], billOpen = null, billAll = false, billBusy = false, billErr = '', billPending = null;
 
 async function checkBillingAccess() {
   let ok = false;
@@ -2787,7 +2812,9 @@ async function loadBilling() {
   const el = document.getElementById('billBody');
   if (!billJobs.length) el.innerHTML = '<div class="empty">Loading…</div>';
   try {
-    const [j, c, m] = await Promise.all([getItems(LIST.jobs), getItems(BILL.charges), getItems(BILL.marks)]);
+    const [j, c, m, s] = await Promise.all([getItems(LIST.jobs), getItems(BILL.charges), getItems(BILL.marks),
+      getItems(LIST.pulls, ['noquote', 'supplies', 'return', 'undo'].map(t => "fields/PullType eq '" + t + "'").join(' or '))]);
+    billScans = mergeRows(s.map(i => pullFrom(i.fields || {}, i.id)));
     billJobs = j.map(i => ({ key: (i.fields || {}).EstimateId || (i.fields || {}).EstimateNumber || '', number: (i.fields || {}).EstimateNumber || '', customer: (i.fields || {}).CustomerName || '', status: (i.fields || {}).JobStatus || 'open' }))
       .filter(x => x.key && x.status !== 'closed');
     billCharges = c.map(chargeFrom);
@@ -2821,7 +2848,73 @@ function billView(job) {
   return { job, st, mine, oneday, isOn, left, itemOf, flagged, open, waiting, wire, wireWaits };
 }
 
+/* Service calls: scanned under a name, with no estimate. QuickBooks has the prices, so this only says
+   what to put on the invoice. Invoicing one is done in QuickBooks and ticked off here. */
+function serviceCalls() {
+  const left = remaining(billScans), calls = new Map();
+  for (const p of billScans) {
+    const n = p.type === 'noquote' ? left.get(p.id) || 0 : 0;
+    if (n <= 0 || p.fields.Reviewed) continue;
+    if (!calls.has(p.jobKey)) calls.set(p.jobKey, { key: p.jobKey, name: p.jobKey.replace(/^NOQ:/, ''), rows: [], first: p.at, who: new Set() });
+    const c = calls.get(p.jobKey);
+    c.rows.push({ p, n }); c.who.add(p.installer); if (p.at < c.first) c.first = p.at;
+  }
+  return [...calls.values()].sort((a, b) => String(a.first).localeCompare(String(b.first)));
+}
+function callParts(c) {
+  const parts = new Map();
+  for (const { p, n } of c.rows) { const k = tidyModel(p.model || p.barcode); if (!parts.has(k)) parts.set(k, { model: p.model || p.barcode, name: p.name, qty: 0, feet: isWireRow(p) }); parts.get(k).qty += n; }
+  return [...parts.values()].sort((a, b) => a.model.localeCompare(b.model));
+}
+function renderService() {
+  const calls = serviceCalls();
+  document.getElementById('billService').innerHTML = !calls.length ? '' : '<div class="panel"><div class="panel-head"><span class="panel-title">Service calls to invoice</span><span class="spacer"></span><span class="tag t-picked">' + calls.length + '</span></div>' +
+    '<p style="color:var(--text3);font-size:12.5px;margin-bottom:8px">Make the invoice in QuickBooks, adding the labour. QuickBooks fills in the prices and takes the parts off stock. Then mark it here. If it belongs to a quoted job, move it in Loose ends instead.</p>' +
+    calls.map((c, i) => '<div style="border:1px solid var(--border);border-radius:var(--radius);padding:12px;margin-bottom:10px"><div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><b>' + esc(c.name) + '</b><span style="font-size:12px;color:var(--text3)">' + esc([...c.who].join(', ')) + '</span>' + ageTag(ageDays(c.first)) +
+      '<span class="spacer"></span><button class="btn btn-ghost btn-sm" onclick="callCopy(' + i + ')">Copy</button><button class="btn btn-sm" onclick="callDone(' + i + ')">Invoiced</button></div>' +
+      callParts(c).map(x => '<div class="jobline"><div class="jobline-main"><div class="jobline-model">' + esc(x.model) + '</div><div class="jobline-name">' + esc(x.name) + '</div></div><div class="jobline-qty">' + (x.feet ? ft(x.qty) : '× ' + esc(x.qty)) + '</div></div>').join('') + '</div>').join('') + '</div>';
+}
+function callCopy(i) {
+  const c = serviceCalls()[i];
+  if (!c) return;
+  const text = c.name + ' (' + [...c.who].join(', ') + ')\n' + callParts(c).map(x => x.qty + (x.feet ? ' ft' : '') + '\t' + x.model + '\t' + x.name).join('\n');
+  navigator.clipboard.writeText(text).then(() => toast('✓ Copied'), () => toast('Could not copy', true));
+}
+async function callDone(i) {
+  const c = serviceCalls()[i];
+  if (!c || billBusy) return;
+  const no = (prompt('Invoice number for ' + c.name + '?') || '').trim();
+  if (!no) { toast('Left on the list', true); return; }
+  if (c.rows.some(r => !r.p.spId)) { toast('Still saving — try again in a moment', true); return; }
+  billBusy = true; billErr = '';
+  let done = 0;
+  try {
+    for (const { p } of c.rows) {
+      const note = (new Date().toLocaleDateString('en-CA') + ' ' + signedInName() + ': invoiced ' + no).slice(0, 250);
+      await updateItem(LIST.pulls, p.spId, { Reviewed: note });
+      p.fields.Reviewed = note; done++;
+    }
+    toast('✓ ' + c.name + ' marked invoiced');
+  } catch (e) { billErr = 'NOT ALL SAVED (' + done + ' of ' + c.rows.length + '): ' + e.message + '. Click Invoiced again to finish.'; alarmSound(); }
+  finally { billBusy = false; renderBilling(); }
+}
+function renderSupplies() {
+  const left = remaining(billScans), since = Date.now() - 7 * DAY, rows = new Map();
+  for (const p of billScans) {
+    const n = p.type === 'supplies' ? left.get(p.id) || 0 : 0;
+    if (n <= 0 || new Date(p.at).getTime() < since) continue;
+    const k = tidyModel(p.model || p.barcode) + '\n' + p.installer;
+    if (!rows.has(k)) rows.set(k, { model: p.model || p.barcode || '—', who: p.installer, qty: 0, cost: 0 });
+    rows.get(k).qty += n; rows.get(k).cost += n * p.cost;
+  }
+  const list = [...rows.values()].sort((a, b) => b.cost - a.cost || a.model.localeCompare(b.model)), total = list.reduce((n, r) => n + r.cost, 0);
+  document.getElementById('billSupplies').innerHTML = !list.length ? '' : '<div class="panel"><div class="panel-head"><span class="panel-title">Shop supplies, last 7 days</span><span class="spacer"></span><b>' + money(total) + '</b></div>' +
+    '<p style="color:var(--text3);font-size:12.5px;margin-bottom:8px">Taken off stock as an expense, at the last known cost. Anything here that went to a job should be undone and scanned on the job.</p>' +
+    '<table class="keep-cols"><tbody>' + list.map(r => '<tr><td class="mono">' + esc(r.model) + '</td><td>× ' + esc(r.qty) + '</td><td>' + esc(r.who) + '</td><td style="text-align:right">' + (r.cost ? money(r.cost) : 'no cost') + '</td></tr>').join('') + '</tbody></table></div>';
+}
+
 function renderBilling() {
+  renderService(); renderSupplies();
   const el = document.getElementById('billBody'), q = document.getElementById('billSearch').value.trim().toLowerCase();
   document.getElementById('billErr').style.display = billErr ? 'block' : 'none';
   document.getElementById('billErr').textContent = billErr;
