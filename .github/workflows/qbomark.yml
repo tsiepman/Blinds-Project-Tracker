@@ -1,0 +1,51 @@
+name: QuickBooks batch marker
+
+# A one-off job, run by hand. It writes a marker into the "QBO Batch" custom field on the
+# products that belong in the QuickBooks item build, so they can be filtered and selected
+# in SI in one go instead of picked out of 3,513 products by hand.
+#
+# Deliberately not on a schedule: it edits the catalog, and nothing about it needs to
+# happen every twenty minutes.
+#
+# First run: leave Dry run ticked and read the log. Then set the repository variable
+# QBO_MARK_LIMIT to 1, untick Dry run, and look at that one product in SI — a 200 from
+# D-Tools is not proof the write applied. Then delete QBO_MARK_LIMIT and run it for real.
+
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Dry run — report what would change, write nothing'
+        type: boolean
+        default: true
+      clear:
+        description: 'Clear — blank the marker again instead of writing it'
+        type: boolean
+        default: false
+
+jobs:
+  mark:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Mark the QuickBooks batch in the D-Tools catalog
+        env:
+          DTOOLS_API_KEY: ${{ secrets.DTOOLS_API_KEY }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          # Which custom field "QBO Batch" is. SI shows it as Custom Field 5; set this
+          # variable if the API turns out to number it differently.
+          QBO_MARK_FIELD: ${{ vars.QBO_MARK_FIELD }}
+          # Set to 1 for the first real run, check that product in SI, then delete it.
+          QBO_MARK_LIMIT: ${{ vars.QBO_MARK_LIMIT }}
+          # Models still in the catalog feed that no longer exist in SI — same list the
+          # sync uses, so both agree about which products are real.
+          CATALOG_IGNORE: ${{ vars.CATALOG_IGNORE }}
+          # Who owns a RepairQ SKU two live products share: "SKU=Model, SKU=Model".
+          CATALOG_SKU_OWNER: ${{ vars.CATALOG_SKU_OWNER }}
+        run: node qbomark.mjs ${{ inputs.dry_run && '--dry-run' || '' }} ${{ inputs.clear && '--clear' || '' }}
