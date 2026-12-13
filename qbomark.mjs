@@ -16,9 +16,13 @@
 // The marker field is "QBO Batch" (Custom Field 5, Text) and it holds:
 //
 //   QBO-INV   stocked -- has a live RepairQ stock record. Create these as Inventory,
-//             with Product Sales / Cost of Product Sold / Inventory Asset.
+//             with the stocked-product accounts.
 //   QBO-NON   quoted or pulled but never stocked. Create these as Non-Inventory, with
-//             Product Sales / Product Purchases - Non-Inventory and no asset account.
+//             the non-stock accounts and no asset account.
+//
+// The account names themselves are deliberately not written here: this repository is
+// public. They are in the repository variable QBO_ACCOUNTS, the same place catalog.mjs
+// reads them from, and the Create dialog in SI asks for them once per batch anyway.
 //
 // This script writes QBO-INV only. The QBO-NON set comes from the orders archive and is
 // not wired up yet; when it is, it goes in here beside the stocked pass.
@@ -177,8 +181,9 @@ async function main() {
   console.log('  Check one in SI before trusting it: a 200 is not proof the write applied.');
   if (!clear) {
     console.log(`\nNext, in SI: Product Explorer → show the "QBO Batch" column → filter it to ` +
-      `${MARK_STOCKED} → Select All → QuickBooks → Create, as Inventory, with ` +
-      'Product Sales / Cost of Product Sold / Inventory Asset.');
+      `${MARK_STOCKED} → Select All → QuickBooks → Create, as Inventory. Create asks for ` +
+      'the income, expense and asset accounts once for the whole batch — use the stocked ' +
+      'set from QBO_ACCOUNTS.');
   }
 }
 

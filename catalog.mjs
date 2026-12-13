@@ -34,10 +34,38 @@ const QBO_ROWS = 1000;
    memory: QuickBooks varies these by version, and a header it does not recognise is left
    unmapped rather than refused, so the column goes in silently empty.
 
-   Account columns resolve to '' on purpose. An inventory item needs an income, an expense
-   and an inventory asset account, and those come from Kevin's chart of accounts -- filling
-   them before that is settled means re-importing every row. The headers are here so
-   December is a fill-in rather than a rebuild. */
+   Account names and the sales tax code are NOT written here. This repository is public
+   and the chart of accounts is Advance's, so they come from two repository variables set
+   in this repo's settings:
+
+     QBO_ACCOUNTS   semicolon-separated role=name pairs. Semicolons only -- an account
+                    name may contain a comma.
+                      product=…; cogs=…; asset=…; nonstock=…;
+                      labour=…; subtrade=…; service=…; freight=…
+     QBO_TAX_CODE   the sales tax code exactly as QuickBooks spells it
+
+   Names must match QuickBooks exactly; rename one there and change the variable. With a
+   variable unset the column comes out blank and the run says so at the top. Blank is the
+   deliberate choice: QuickBooks leaves a name it does not recognise unmapped rather than
+   refusing the file, so a wrong name imports silently and an empty one does not. */
+const FREIGHT = /^(freight|shipping|delivery|fuel)/i;
+const ACCOUNTS = Object.fromEntries(String(process.env.QBO_ACCOUNTS || '')
+  .split(';').map(s => s.split('=')).filter(a => a.length === 2)
+  .map(([k, v]) => [k.trim().toLowerCase(), v.trim()]));
+const acc = k => ACCOUNTS[k] || '';
+const QBO_TAX_CODE = String(process.env.QBO_TAX_CODE || '').trim();
+function accountsFor(p) {
+  if (p.type === 'Inventory') return { income: acc('product'), expense: acc('cogs'), asset: acc('asset') };
+  if (p.type !== 'Service') return { income: acc('product'), expense: acc('nonstock'), asset: '' };
+  const c = str(p.category);
+  if (FREIGHT.test(c)) return { income: acc('freight'), expense: '', asset: '' };
+  if (/^sub ?contract/i.test(c)) return { income: acc('labour'), expense: acc('subtrade'), asset: '' };
+  if (/^calibration/i.test(c)) return { income: acc('service'), expense: '', asset: '' };
+  // Recycling levies are collected and passed on, so whether they are income at all is
+  // Kevin's call. Blank until then, which leaves those rows for a person to finish.
+  if (/^levy/i.test(c)) return { income: '', expense: '', asset: '' };
+  return { income: acc('labour'), expense: '', asset: '' };
+}
 const QBO_COLUMNS = [
   ['Product/Service name', p => p.model],
   ['Category', p => p.category],
@@ -45,23 +73,29 @@ const QBO_COLUMNS = [
   ['SKU', p => p.model],
   ['Sales description', p => p.desc || p.model],
   ['Sales price/rate', p => p.price || ''],
-  ['Income account', () => ''],
-  ['Purchase description', p => p.desc || p.model],
-  ['Purchase cost', p => p.cost || ''],
-  ['Expense account', () => ''],
+  // The default on an invoice line; the estimate's own tax still wins. Spelled as the code is
+  // in QuickBooks, which also has an expired "GST/PST MB 2013" at 13% that must not be used.
+  ['Sales tax code', () => QBO_TAX_CODE],
+  ['Income account', p => accountsFor(p).income],
+  // A service with no expense account is our own time, which Payworks posts. Giving it a
+  // purchase cost as well would count that cost twice.
+  ['Purchase description', p => accountsFor(p).expense ? (p.desc || p.model) : ''],
+  ['Purchase cost', p => accountsFor(p).expense ? (p.cost || '') : ''],
+  ['Expense account', p => accountsFor(p).expense],
   // Only meaningful on Inventory rows, and only when a date is given -- see QTY_AS_OF.
   ['Quantity on hand', p => (p.type === 'Inventory' && QTY_AS_OF) ? 0 : ''],
   ['Quantity as of date', p => (p.type === 'Inventory' && QTY_AS_OF) ? QTY_AS_OF : ''],
   ['Reorder point', () => ''],
   ['Preferred Vendor', p => p.vendor],
-  ['Inventory asset account', () => ''],
+  ['Inventory asset account', p => accountsFor(p).asset],
 ];
 
 /* QuickBooks wants a quantity and an as-of date on an Inventory row. Both are left blank
-   unless CATALOG_QTY_AS_OF is set (MM/DD/YYYY), because the real opening count comes from
+   unless CATALOG_QTY_AS_OF is set (a date), because the real opening count comes from
    the stocktake at closing, not from RepairQ -- it is entered afterwards as an inventory
-   adjustment. Set it to 01/01/2027 for the live import so the rows load at zero and the
-   count sets them; leave it unset for a dry look at the data. */
+   adjustment. Set it to the day of the import: QuickBooks refuses a future date (01/01/2027
+   failed on 30 Nov 2026), and an item cannot have transactions before it. The rows load at
+   zero and the count sets them. Leave it unset for a dry look at the data. */
 const QTY_AS_OF = String(process.env.CATALOG_QTY_AS_OF || '').trim();
 
 /* usedModels: every model that appears as an order line on a project the sync has seen.
@@ -71,6 +105,16 @@ const QTY_AS_OF = String(process.env.CATALOG_QTY_AS_OF || '').trim();
    filtered: where to draw that line is a decision, not a rule. */
 export async function catalogReport(graph, getVendorMap, usedModels = new Set(), usedRaw = new Map()) {
   const cat = await getVendorMap();
+
+  // Said out loud, because a blank account column in the import file looks like a bug in
+  // the report rather than a variable nobody set.
+  const missing = ['product', 'cogs', 'asset', 'nonstock', 'labour', 'subtrade', 'service', 'freight']
+    .filter(k => !acc(k));
+  if (missing.length || !QBO_TAX_CODE) {
+    console.log(`  (QBO_ACCOUNTS is missing ${missing.length ? missing.join(', ') : 'nothing'}` +
+      `${QBO_TAX_CODE ? '' : ' and QBO_TAX_CODE is unset'} — those columns will be blank ` +
+      'in the import file. Set the repository variables, do not type names into the CSV.)');
+  }
 
   /* RepairQ, for two separate jobs.
      1. Which products RepairQ actually tracks -- that is what decides inventory vs
@@ -273,7 +317,9 @@ export async function catalogReport(graph, getVendorMap, usedModels = new Set(),
     category: categoryOf(p), cost: p.cost || 0, price: priceOf(p) || 0,
     rq: rqRaw(p), usable: p.rq,
     inRq: rqSkus.size ? (rqRaw(p) && rqSkus.has(norm(rqRaw(p))) ? 'yes' : 'no') : '',
-    doNotOrder: p.doNotOrder ? 'yes' : '', type: qboType(p, rqSkus), id: p.id,
+    doNotOrder: p.doNotOrder ? 'yes' : '', type: qboType(p), id: p.id,
+    // In the RepairQ report, so held when it was loaded. Decides what is imported, not its type.
+    stocked: !!(rqRaw(p) && rqSkus.has(norm(rqRaw(p)))),
     discontinued: isDiscontinued(p), updated: updatedOf(p),
     // Either spelling counts -- see addUsed() in sync.mjs for why the stripped form matters.
     used: usedModels.has(p.model.trim().toLowerCase()) || usedModels.has(norm(p.model)),
@@ -410,7 +456,7 @@ export async function catalogReport(graph, getVendorMap, usedModels = new Set(),
     `\n  ${ready.length} going in: ` + [...types].sort((a, b) => b[1] - a[1]).map(([t, n]) => `${n} ${t}`).join(', ') +
     `\n  ${suppliers.length} suppliers, to import as vendors BEFORE the items` +
     (QTY_AS_OF ? `\n  Inventory rows carry quantity 0 as of ${QTY_AS_OF}` :
-                 '\n  Inventory rows carry no quantity (set CATALOG_QTY_AS_OF=MM/DD/YYYY for the live import)'));
+                 '\n  Inventory rows carry no quantity (set CATALOG_QTY_AS_OF to the import date for the live import)'));
   for (const f of files) console.log(`    ${f}`);
   console.log(`    ${OUT}/qbo-suppliers.csv (${suppliers.length})`);
   console.log(`    ${OUT}/catalog-issues.csv (${issues.length} rows)  <- the backlog`);
@@ -456,7 +502,7 @@ function categoryOf(p) {
    A blank vendor and no cost is NOT used as a signal here, however much it looks like one.
    That is also exactly what a carelessly created real product looks like, and treating
    those as services would quietly excuse them from the checks meant to catch them. */
-const SERVICE_CATEGORY = /^(labou?r|services?|per ?diem|levy|freight|shipping|subcontract|allowance)/i;
+const SERVICE_CATEGORY = /^(labou?r|services?|per ?diem|levy|freight|shipping|delivery|fuel|sub ?contract|calibration|allowance)/i;
 function isService(p) {
   const f = p?.full ?? {};
   return SERVICE_CATEGORY.test(str(f.Category)) || SERVICE_CATEGORY.test(str(f.Subcategory));
@@ -467,16 +513,22 @@ function isService(p) {
 // where every one is a row in the item list somebody has to scroll past for ever.
 function isDiscontinued(p) { return !!(p?.full ?? {}).Discontinued; }
 
-/* Inventory means QuickBooks keeps a quantity and FIFO cost layers for it, and somebody
-   counts it at year end. Worth doing for what sits on the shelf, not for gear bought per
-   job -- and RepairQ already knows which is which, so it decides rather than us.
-   The raw SKU is used, not the blanked one: a SKU shared between two products still tells
-   us the thing is stocked, even though it cannot tell us how many. */
-function qboType(p, rqSkus) {
+/* Inventory is every physical thing that is received and scanned out, whether or not any is
+   held today (Trevor, 30 Nov 2026). It used to mean "in the RepairQ report", which lists only
+   what was on the shelf that day, so a product between orders came out as Non-Inventory.
+   QuickBooks can turn Non-Inventory into Inventory later but not the other way, so the
+   exceptions are the things nobody would ever count: consumables, software and fees. */
+const NOT_COUNTED = /^(conduit|shop supplies|tools|permits|lifts|building materials|non ?- ?inventory)/i;
+const NOT_COUNTED_MODEL = /conduit|coreline|threaded pipe/i;
+// A made-to-measure shade: a generic model, priced per window, so it carries no cost. Counting
+// them under one model would charge one job with the cost of another job's shade.
+const SHADE = /^(shades|window coverings|motorized (shaes|shades|window))/i;
+function qboType(p) {
   if (isService(p)) return 'Service';
-  const raw = rqRaw(p);
-  if (raw && rqSkus.has(norm(raw))) return 'Inventory';
-  return 'Non-Inventory';
+  const f = p?.full ?? {}, c = str(f.Category), sub = str(f.SubCategory || f.Subcategory);
+  if (NOT_COUNTED.test(c) || /software|licen[cs]e/i.test(sub) || NOT_COUNTED_MODEL.test(p.model) ||
+      (SHADE.test(c) && !(p.cost > 0))) return 'Non-Inventory';
+  return 'Inventory';
 }
 
 /* What goes into the QuickBooks file: stocked, quoted, or labour. Everything else stays in
@@ -497,7 +549,7 @@ function importable(r, holdModels) {
      straddling 31 December with a discontinued part on it would otherwise have nothing to
      bill. Discontinued products nobody stocks or has quoted are already left out by the
      rule below, so checking the flag separately only ever excluded the wrong ones. */
-  return r.type === 'Inventory' || r.type === 'Service' || r.used;
+  return r.stocked || r.type === 'Service' || r.used;
 }
 
 // Groups sharing a key, groups of one dropped -- the shape every duplicate check wants.
