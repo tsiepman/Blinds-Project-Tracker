@@ -230,3 +230,41 @@ VID-MUX-500822
 VID-MUX-500828
 VID-MUX-500829
 VPL-XW5000ES-W
+
+# Added 13 Dec 2026, from a full SI product export (Products Dec 13, 2026 02 27.csv)
+# diffed against the catalog feed. Each of these is live in the feed, holds a real
+# RepairQ SKU, and no longer exists in SI — so it was stealing that SKU from the
+# product that does. Deleting HQWT-U-PRW-WH and -E in SI is what exposed this: the
+# feed kept them, and HQWT-U-P4W-WH (17 in stock, 54 committed) lost its SKU.
+# Only the ones holding a real SKU are listed. The other ~184 candidates from the
+# same diff hold nothing or the dead AVARNS000635, so they cost nothing and are
+# left out rather than guessed at.
+4219  # Honeywell Ademco, AVARHW000449
+5814  # Honeywell Ademco, AVARHW000459
+65-75" Terrace Wall Mount  # Samsung, AVTVSA000410
+7" All-In-One Wireless Pro Panel  # First Alert, AVARHW002043
+70142  # LaunchPort, AVARIO000136
+859902  # Wilson Electronics, CAANHI000127
+93098  # Sonance, AVARZN001122
+AC-BT-10KUHD .3M  # AVPro Edge, AVARPU001466
+AC-BT-10KUHD .5M  # AVPro Edge, AVARPU001472
+AC-BT-10KUHD .7M  # AVPro Edge, AVARPU001464
+C4-VDB-E-BL  # Control4, AVARCF000090
+CB-MIR 100"  # Grandveiw, AVARGN001207
+Connect Pro Case iPad 10.2" Black  # iPort, AVARIO000958
+ES550TSNDBR50B  # Episode, AVARES000519
+HAR324-8  # Purpose AV, AVARPU001162
+HAR326-4  # Purpose AV, AVARPU000802
+HDRP-05S-1T  # Purpose AV, AVARPU001724
+HDRP-05S-2T  # Purpose AV, AVARPU000794
+HDRP-05S-4T  # Purpose AV, AVARPU000867
+HQWIS-NB-NONE  # Lutron, AVARLT000295
+HQWT-U-PRW-WH-E  # Lutron, AVARLT000296
+K75XR90  # Sony, AVTVSO000841
+LF-PU 100"  # Grandveiw, AVARGN001729
+LF-PU 106"  # Grandveiw, AVARGN002071
+LUM-220-NVR-16CH-6T  # Luma Surveillance, AVARLU001305
+QN55QN82F  # Samsung, AVTVSA000810
+ULHD3M-PRO  # Ignition AV, AVARII002359
+XSMU  # Chief, AVARCH000624
+Zone Expansion Module  # First Alert, AVARHW002062
