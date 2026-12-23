@@ -1,27 +1,17 @@
-name: QuickBooks link clear
+name: QuickBooks batch marker
 
-# A one-off job, run by hand, for the QuickBooks cutover.
+# A one-off job, run by hand. It writes a marker into the "QBO Batch" custom field on the
+# products that belong in the QuickBooks item build, so they can be filtered and selected
+# in SI in one go instead of picked out of 3,513 products by hand.
 #
-# SI writes the QuickBooks item name back onto a D-Tools product when it creates the item.
-# That is the link SI reads to decide "already in QuickBooks, update it" instead of
-# "create it". The 463-product build on 13 Dec 2026 went to the SANDBOX, so 463 products
-# plus five earlier test products now point at items in a company that is being replaced.
+# The list is qbo-batch.csv (Model, Tag) — Trevor's review of all 904, Dec 23 2026.
 #
-# Clear them BEFORE pointing SI at the live company. If SI switches company with the links
-# still in place, it will think the catalog is already linked and skip or misdirect the
-# live build.
+# Deliberately not on a schedule: it edits the catalog, and nothing about it needs to
+# happen every twenty minutes.
 #
-# This job only ever blanks the field. It has no mode that writes one.
-#
-# Order of the first run:
-#   1. Dry run ticked. Read the log — it names every field that could be the link, how
-#      many products carry a value, and examples. Confirm it found the right one.
-#   2. Set repository variable QBO_LINK_LIMIT to 1, untick Dry run, run it. Force the SI
-#      inbound poll (Manage Integrations → Automation (Integration to SI) → "Run
-#      Integration to SI automated messages"), then open that product in SI and confirm
-#      Accounting Item Name is empty. D-Tools answers 200 either way, so this check is
-#      the only proof.
-#   3. Delete QBO_LINK_LIMIT and run it for real.
+# First run: leave Dry run ticked and read the log. Then set the repository variable
+# QBO_MARK_LIMIT to 1, untick Dry run, and look at that one product in SI — a 200 from
+# D-Tools is not proof the write applied. Then delete QBO_MARK_LIMIT and run it for real.
 
 on:
   workflow_dispatch:
@@ -30,9 +20,13 @@ on:
         description: 'Dry run — report what would change, write nothing'
         type: boolean
         default: true
+      clear:
+        description: 'Clear — blank the marker again instead of writing it'
+        type: boolean
+        default: false
 
 jobs:
-  clear:
+  mark:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -40,17 +34,15 @@ jobs:
         with:
           node-version: '20'
 
-      - name: Clear the QuickBooks item link in the D-Tools catalog
+      - name: Mark the QuickBooks batch in the D-Tools catalog
         env:
           DTOOLS_API_KEY: ${{ secrets.DTOOLS_API_KEY }}
-          # Normally unset. The job finds the field itself and stops if the answer is
-          # ambiguous; set this only if the log shows more than one field carrying values.
-          QBO_LINK_FIELD: ${{ vars.QBO_LINK_FIELD }}
-          # Set to 1 for the first real run, verify that product in SI, then delete it.
-          QBO_LINK_LIMIT: ${{ vars.QBO_LINK_LIMIT }}
+          # Which custom field "QBO Batch" is. SI shows it as Custom Field 5; set this
+          # variable if the API turns out to number it differently.
+          QBO_MARK_FIELD: ${{ vars.QBO_MARK_FIELD }}
+          # Set to 1 for the first real run, check that product in SI, then delete it.
+          QBO_MARK_LIMIT: ${{ vars.QBO_MARK_LIMIT }}
           # Models still in the catalog feed that no longer exist in SI — same list the
           # sync uses, so both agree about which products are real.
           CATALOG_IGNORE: ${{ vars.CATALOG_IGNORE }}
-          # Who owns a RepairQ SKU two live products share: "SKU=Model, SKU=Model".
-          CATALOG_SKU_OWNER: ${{ vars.CATALOG_SKU_OWNER }}
-        run: node qbolinks.mjs ${{ inputs.dry_run && '--dry-run' || '' }}
+        run: node qbomark.mjs ${{ inputs.dry_run && '--dry-run' || '' }} ${{ inputs.clear && '--clear' || '' }}
