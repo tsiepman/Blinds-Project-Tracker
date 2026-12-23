@@ -165,8 +165,8 @@ const TOOL_GROUPS = [
     label: 'Field & Warehouse',
     tools: [
       { file: 'ART_Field_Log.html',        name: 'Field Log',           desc: 'Who was scheduled where, day by day, and whose write-ups are outstanding.', icon: '📋' },
-      { file: 'ART_Pull_Log_v4.html',      name: 'Pull Log',            desc: 'Scan product out to a job. Weekly log by installer.',   icon: '📦' },
-      { file: 'ART_Pull_Log_v5.html',      name: 'Pull Log v5',         desc: 'Estimate-driven picking and scan-out. In testing — use v4 for real work.', icon: '🧪' },
+      { file: 'ART_Pull_Log_v5.html',      name: 'Pull Log',            desc: 'Scan product out to a job, bring it back, count wire. The live tool from 1 January.', icon: '📦' },
+      { file: 'ART_Pull_Log_v4.html',      name: 'Pull Log v4',         desc: 'The old log. Superseded 1 January — kept for last year\'s history. Do not pull against it.', icon: '🗄️' },
       { file: 'ART_Wire_Tracker_v3.html',  name: 'Wire Tracker',        desc: 'Scan wire in, out, and empty. Status by installer.',    icon: '🔌' },
       { file: 'ART_Job_Wire_Check.html',   name: 'Job Wire Check',      desc: 'Wire quoted in D-Tools against wire counted in the write-ups, job by job.', icon: '📏' },
       { file: 'ART_Wire_Label_Printer.html', name: 'Wire Label Printer', desc: 'Generate and print wire labels on Avery sheets.',      icon: '🏷️' }
@@ -193,6 +193,7 @@ const TOOL_GROUPS = [
   {
     label: 'Reference',
     tools: [
+      { file: 'ART_January_Flow.html',     name: 'January Flow',     desc: 'Sale to cash on one page \u2014 who does what, in which system, from 1 Jan 2027. Start here.', icon: '🗺️' },
       { file: 'ART_Product_Standard.html', name: 'Product Standard', desc: 'How to create product in D-Tools so it survives the trip to QuickBooks and the Pull Log.', icon: '📏' }
     ]
   }

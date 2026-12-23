@@ -1,0 +1,481 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ART — January Flow</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Barlow+Condensed:wght@600;700&display=swap" rel="stylesheet">
+<style>
+:root{
+  --bg:#14161c; --surface:#1c1f28; --surface2:#252935; --border:#343a4a;
+  --accent:#e34a4a; --accent-deep:#B1171C; --accent-dim:rgba(227,74,74,0.14); --on-accent:#fff;
+  --green:#3ecf7a; --green-dim:rgba(62,207,122,0.14);
+  --red:#ff8080; --red-dim:rgba(255,128,128,0.14);
+  --yellow:#e8a33d; --yellow-dim:rgba(232,163,61,0.14);
+  --co:#8b95f5; --co-dim:rgba(139,149,245,0.14);
+  --text:#eceef4; --text-mid:#9aa1b8; --text-dim:#646b84;
+  --font:'Inter',system-ui,-apple-system,sans-serif;
+  --disp:'Barlow Condensed',Oswald,'Arial Narrow',sans-serif;
+  --mono:'JetBrains Mono','Fira Code',ui-monospace,monospace;
+  --radius:8px; --radius-lg:12px; --watermark-opacity:0.035;
+}
+*{box-sizing:border-box}
+body{background:var(--bg);color:var(--text);font-family:var(--font);margin:0;min-height:100vh;-webkit-font-smoothing:antialiased}
+body::before{content:'';position:fixed;inset:0;z-index:0;pointer-events:none;opacity:var(--watermark-opacity);
+  background-image:url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 300 110'><text x='150' y='95' font-family='Helvetica,Arial,sans-serif' font-size='120' font-weight='800' letter-spacing='-6' text-anchor='middle' fill='%23B1171C'>ART</text></svg>");
+  background-repeat:no-repeat;background-position:right -5vw bottom -7vw;background-size:80vw auto}
+body>*{position:relative;z-index:1}
+
+/* wordmark */
+.art-mark{display:inline-flex;flex-direction:column;gap:5px;text-decoration:none;color:inherit}
+.art-mark-row{display:flex;align-items:baseline;gap:8px}
+.art-mark-box{font-family:var(--disp);font-weight:700;font-size:25px;letter-spacing:.02em;background:#fff;color:#14161c;padding:0 7px;line-height:1.18;display:inline-block}
+.art-mark-name{font-family:var(--disp);font-weight:600;font-size:13px;letter-spacing:.07em;text-transform:uppercase;color:var(--text);white-space:nowrap}
+.art-mark::after{content:'';display:block;height:3px;width:66px;background:var(--accent-deep)}
+.art-header{border-bottom:1px solid var(--border);background:var(--surface)}
+.art-header-inner{max-width:1260px;margin:0 auto;padding:14px 20px;display:flex;align-items:center;gap:16px;flex-wrap:wrap}
+.art-back{margin-left:auto;font-size:13px;color:var(--text-mid);text-decoration:none;padding:6px 12px;border:1px solid var(--border);border-radius:var(--radius);background:transparent;cursor:pointer}
+.art-back:hover{border-color:var(--accent);color:var(--accent)}
+
+.wrap{max-width:1260px;margin:0 auto;padding:22px 20px 70px}
+
+/* ── one-line summary ── */
+.spine{display:flex;align-items:center;gap:6px;flex-wrap:wrap;background:var(--surface);border:1px solid var(--border);
+  border-radius:var(--radius-lg);padding:14px 16px;margin-bottom:8px}
+.spine b{font-family:var(--disp);font-size:19px;letter-spacing:.04em;text-transform:uppercase;font-weight:700;color:var(--text)}
+.spine .sep{color:var(--accent-deep);font-weight:800;font-size:16px}
+.sub{color:var(--text-mid);font-size:13px;margin:0 0 20px;line-height:1.6}
+
+/* ── controls ── */
+.bar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:18px}
+.btn{background:var(--surface2);border:1px solid var(--border);color:var(--text);border-radius:var(--radius);
+  padding:8px 13px;font-size:13px;font-weight:500;cursor:pointer}
+.btn:hover{border-color:var(--accent)}
+.btn.on{background:var(--accent-dim);border-color:var(--accent);color:var(--accent)}
+.legend{display:flex;gap:14px;flex-wrap:wrap;margin-left:auto;font-size:12px;color:var(--text-mid);align-items:center}
+.legend i{display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:5px;vertical-align:middle}
+
+/* ── stage ── */
+.stage{border:1px solid var(--border);border-radius:var(--radius-lg);background:var(--surface);margin-bottom:14px;overflow:hidden}
+.stage-head{display:flex;align-items:center;gap:12px;padding:12px 16px;background:var(--surface2);border-bottom:1px solid var(--border);cursor:pointer}
+.stage-no{font-family:var(--disp);font-size:26px;font-weight:700;color:var(--accent-deep);line-height:1;min-width:26px}
+.stage-title{font-family:var(--disp);font-size:21px;font-weight:700;letter-spacing:.05em;text-transform:uppercase}
+.stage-sys{font-size:11px;color:var(--text-dim);font-family:var(--mono);margin-left:auto;text-align:right;line-height:1.5}
+.stage-body{padding:16px;display:flex;gap:0;align-items:stretch;flex-wrap:wrap}
+
+/* ── step card ── */
+.step{flex:1 1 180px;min-width:170px;background:var(--surface2);border:1px solid var(--border);border-radius:var(--radius);
+  padding:12px 13px;display:flex;flex-direction:column;gap:7px}
+.arrow{display:flex;align-items:center;justify-content:center;color:var(--accent-deep);font-size:19px;font-weight:800;padding:0 9px;flex:0 0 auto}
+.step h4{margin:0;font-size:14px;font-weight:700;line-height:1.35}
+.step p{margin:0;font-size:12px;color:var(--text-mid);line-height:1.55}
+.chips{display:flex;gap:5px;flex-wrap:wrap}
+.chip{font-size:10px;font-weight:700;letter-spacing:.05em;text-transform:uppercase;padding:2px 7px;border-radius:99px;white-space:nowrap}
+.c-sales{background:var(--co-dim);color:var(--co)}
+.c-brian{background:var(--yellow-dim);color:var(--yellow)}
+.c-terry{background:var(--green-dim);color:var(--green)}
+.c-inst{background:var(--accent-dim);color:var(--accent)}
+.c-auto{background:rgba(100,107,132,.18);color:var(--text-mid)}
+.chip.sys{background:transparent;border:1px solid var(--border);color:var(--text-dim);font-family:var(--mono);letter-spacing:0}
+
+/* check / branch / gate */
+.note{border-left:2px solid var(--border);padding-left:9px;font-size:11.5px;line-height:1.55;color:var(--text-dim)}
+.note.ok{border-color:var(--green);color:var(--green)}
+.note.warn{border-color:var(--yellow);color:var(--yellow)}
+.note.stop{border-color:var(--red);color:var(--red)}
+
+.gate{border-color:var(--red)!important;background:var(--red-dim)!important}
+.gate h4::before{content:'\0026A0\00FE0F  ';font-size:12px}
+
+/* ── blockers panel ── */
+.gates{border:1px solid var(--red);background:var(--red-dim);border-radius:var(--radius-lg);padding:15px 17px;margin-bottom:20px}
+.gates h3{margin:0 0 4px;font-family:var(--disp);font-size:19px;letter-spacing:.05em;text-transform:uppercase;color:var(--red)}
+.gates .lede{font-size:12.5px;color:var(--text-mid);margin:0 0 11px;line-height:1.6}
+.gates ul{margin:0;padding-left:17px}
+.gates li{font-size:13px;line-height:1.7;margin-bottom:5px}
+.gates li b{color:var(--text)}
+.who{display:block;margin-top:2px;font-family:var(--mono);font-size:10px;color:var(--text-dim);text-transform:uppercase;letter-spacing:.06em}
+
+/* ── data flow ── */
+.data{border:1px solid var(--border);border-radius:var(--radius-lg);background:var(--surface);padding:16px;margin-top:22px}
+.data h3{margin:0 0 3px;font-family:var(--disp);font-size:20px;letter-spacing:.05em;text-transform:uppercase}
+.data>p{font-size:12.5px;color:var(--text-mid);margin:0 0 15px;line-height:1.6}
+.pipes{display:flex;flex-direction:column;gap:9px}
+.pipe{display:flex;align-items:center;gap:10px;flex-wrap:wrap;font-size:12.5px;background:var(--surface2);
+  border:1px solid var(--border);border-radius:var(--radius);padding:9px 12px}
+.sys{font-family:var(--mono);font-size:11px;font-weight:700;padding:3px 8px;border-radius:4px;white-space:nowrap}
+.s-si{background:var(--co-dim);color:var(--co)}
+.s-qbo{background:var(--green-dim);color:var(--green)}
+.s-v5{background:var(--accent-dim);color:var(--accent)}
+.s-sp{background:var(--yellow-dim);color:var(--yellow)}
+.pipe .to{color:var(--accent-deep);font-weight:800}
+.pipe span.d{color:var(--text-mid);flex:1 1 220px;min-width:180px;line-height:1.5}
+
+.foot{margin-top:26px;padding-top:15px;border-top:1px solid var(--border);font-size:11.5px;color:var(--text-dim);line-height:1.7}
+
+.collapsed .stage-body{display:none}
+.hidden{display:none!important}
+
+@media(max-width:860px){
+  .stage-body{flex-direction:column;gap:0}
+  .arrow{padding:7px 0;transform:rotate(90deg)}
+  .stage-sys{display:none}
+  .legend{margin-left:0;width:100%}
+}
+@media print{
+  body::before{display:none}
+  body{background:#fff;color:#000}
+  .bar,.art-back{display:none}
+  .stage,.step,.data,.pipe{break-inside:avoid}
+  .collapsed .stage-body{display:flex}
+}
+</style>
+</head>
+<body>
+
+<header class="art-header">
+  <div class="art-header-inner">
+    <div class="art-mark">
+      <div class="art-mark-row">
+        <span class="art-mark-box">ART</span>
+        <span class="art-mark-name">January Flow</span>
+      </div>
+    </div>
+    <a class="art-back" href="index.html">&larr; All tools</a>
+  </div>
+</header>
+
+<div class="wrap">
+
+  <div class="spine">
+    <b>Sell</b><span class="sep">&rsaquo;</span>
+    <b>Estimate</b><span class="sep">&rsaquo;</span>
+    <b>Buy</b><span class="sep">&rsaquo;</span>
+    <b>Prep</b><span class="sep">&rsaquo;</span>
+    <b>Install</b><span class="sep">&rsaquo;</span>
+    <b>Bill</b><span class="sep">&rsaquo;</span>
+    <b>Collect</b>
+  </div>
+  <p class="sub">
+    How a job moves from a quote to money in the bank, from <b>1 January 2027</b>.
+    The join between every system is the project number &mdash; <span style="font-family:var(--mono);color:var(--text)">ADVAN-0000</span> &mdash; which
+    becomes the QuickBooks estimate number and never repeats.
+  </p>
+
+  <div class="gates">
+    <h3>Four things still in the way</h3>
+    <p class="lede">Everything else below is built and proven. These are not.</p>
+    <ul>
+      <li><b>Posting has never run against the real company.</b> Proven on the sandbox 1 Dec; needs <span style="font-family:var(--mono)">QBO_ENV=production</span> and <span style="font-family:var(--mono)">BILLING_LIVE=yes</span>. <span class="who">Trevor &middot; decide before the sessions</span></li>
+      <li><b>Inventory type on the 431 items.</b> Probably wrong, and it also gates the ~450 products still missing from QuickBooks. <span class="who">Kevin &middot; chase Mon 28</span></li>
+      <li><b>Receipts or bills</b> for receiving against a PO. One-way switch in SI. <span class="who">Kevin &middot; blocks the first receipt</span></li>
+      <li><b>Progress schedule adds to 105%</b> &mdash; 10 / 25 / 65 / 5. One number is wrong. <span class="who">Kevin &middot; blocks the first progress invoice</span></li>
+    </ul>
+  </div>
+
+  <div class="bar">
+    <button class="btn" id="tGates">Blockers only</button>
+    <button class="btn" id="tFold">Collapse all</button>
+    <button class="btn" onclick="window.print()">Print</button>
+    <div class="legend">
+      <span><i style="background:#8b95f5"></i>Salesman</span>
+      <span><i style="background:#e8a33d"></i>Brian</span>
+      <span><i style="background:#3ecf7a"></i>Terry</span>
+      <span><i style="background:#e34a4a"></i>Installers</span>
+      <span><i style="background:#646b84"></i>Automatic</span>
+    </div>
+  </div>
+
+  <!-- 1 ───────────────────────────────────────────────── -->
+  <section class="stage" data-gate="0">
+    <div class="stage-head">
+      <div class="stage-no">1</div>
+      <div class="stage-title">Sell</div>
+      <div class="stage-sys">D-Tools SI</div>
+    </div>
+    <div class="stage-body">
+      <div class="step">
+        <div class="chips"><span class="chip c-sales">Salesman</span><span class="chip sys">SI</span></div>
+        <h4>Quote the job</h4>
+        <p>Products, labour types and wire on the project. Nothing leaves SI until it is sold.</p>
+      </div>
+      <div class="arrow">&rarr;</div>
+      <div class="step">
+        <div class="chips"><span class="chip c-sales">Salesman</span></div>
+        <h4>Mark it Sold</h4>
+        <p>Only sold projects go to QuickBooks.</p>
+      </div>
+      <div class="arrow">&rarr;</div>
+      <div class="step">
+        <div class="chips"><span class="chip c-sales">Salesman</span><span class="chip sys">QBO</span></div>
+        <h4>Check the customer</h4>
+        <p>Search QuickBooks <i>before</i> transferring. SI creates the customer if it can't find one.</p>
+        <div class="note warn">Three Marics already exist and are three different customers. Search the surname and read what comes back.</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 2 ───────────────────────────────────────────────── -->
+  <section class="stage" data-gate="1">
+    <div class="stage-head">
+      <div class="stage-no">2</div>
+      <div class="stage-title">Estimate</div>
+      <div class="stage-sys">SI &rarr; QuickBooks</div>
+    </div>
+    <div class="stage-body">
+      <div class="step">
+        <div class="chips"><span class="chip c-sales">Salesman</span><span class="chip sys">SI</span></div>
+        <h4>Transfer as an Estimate</h4>
+        <p>QuickBooks ribbon &rarr; Create &rarr; Estimate. Let SI generate the job name. One transfer per project.</p>
+        <div class="note">An estimate posts nothing and takes nothing off stock. A wrong one costs a delete.</div>
+      </div>
+      <div class="arrow">&rarr;</div>
+      <div class="step gate">
+        <div class="chips"><span class="chip c-brian">Brian</span><span class="chip sys">SI</span></div>
+        <h4>Missing items?</h4>
+        <p>Salesman cancels and sends Brian the project number. <b>Brian alone creates items</b> &mdash; then the transfer re-runs.</p>
+        <div class="note stop">~450 of 904 qualifying products are still not in QuickBooks. Batch them before January or this stalls every transfer.</div>
+      </div>
+      <div class="arrow">&rarr;</div>
+      <div class="step">
+        <div class="chips"><span class="chip c-sales">Salesman</span><span class="chip sys">QBO</span></div>
+        <h4>Totals must match</h4>
+        <p>QuickBooks estimate total against the SI project total, to the cent.</p>
+        <div class="note ok">This is how the labour tax fault was caught &mdash; $859.50 out, nothing visibly wrong. Fixed 21 Dec.</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 3 ───────────────────────────────────────────────── -->
+  <section class="stage" data-gate="1">
+    <div class="stage-head">
+      <div class="stage-no">3</div>
+      <div class="stage-title">Buy</div>
+      <div class="stage-sys">QuickBooks &mdash; was RepairQ</div>
+    </div>
+    <div class="stage-body">
+      <div class="step">
+        <div class="chips"><span class="chip c-terry">Terry</span><span class="chip sys">QBO</span></div>
+        <h4>Raise the PO</h4>
+        <p>In QuickBooks from 1 January. Suppliers come from Brian's Tyler pull &mdash; <b>plus Provo</b>. No account numbers.</p>
+      </div>
+      <div class="arrow">&rarr;</div>
+      <div class="step gate">
+        <div class="chips"><span class="chip c-terry">Terry</span><span class="chip sys">QBO</span></div>
+        <h4>Receive against it</h4>
+        <p>Item receipt or bill &mdash; not yet decided.</p>
+        <div class="note stop">One-way switch in SI. Decide before the first receipt, not after. Click-by-click steps wait on the answer.</div>
+      </div>
+      <div class="arrow">&rarr;</div>
+      <div class="step">
+        <div class="chips"><span class="chip c-auto">Automatic</span></div>
+        <h4>Stock on hand</h4>
+        <p>Opening counts entered, or balances deliberately zero. Inventory cannot be back-dated once invoices exist.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 4 ───────────────────────────────────────────────── -->
+  <section class="stage" data-gate="0">
+    <div class="stage-head">
+      <div class="stage-no">4</div>
+      <div class="stage-title">Prep</div>
+      <div class="stage-sys">Pull Log v5 &middot; Label Printer</div>
+    </div>
+    <div class="stage-body">
+      <div class="step">
+        <div class="chips"><span class="chip c-brian">Brian</span><span class="chip sys">v5</span></div>
+        <h4>Pre-pull the kit</h4>
+        <p>Scan each item as you pick it: <b>Taking out</b>, <b>Against this job</b>. Same rules as the crew.</p>
+      </div>
+      <div class="arrow">&rarr;</div>
+      <div class="step">
+        <div class="chips"><span class="chip c-brian">Brian</span></div>
+        <h4>Label the wire</h4>
+        <p>SPK124, SPK122, ZWIRE, LUT, COAX, INTERFLEX, SERIALDIG. Every box labelled before it leaves the rack.</p>
+        <div class="note warn">An unlabelled box can't be scanned, so its footage is never counted and never billed. There is no CAT6A label.</div>
+      </div>
+      <div class="arrow">&rarr;</div>
+      <div class="step">
+        <div class="chips"><span class="chip c-brian">Brian</span></div>
+        <h4>Hand to the crew</h4>
+        <p>Anything not on the quote has already flagged as an extra &mdash; that's a change-order question, not an error.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 5 ───────────────────────────────────────────────── -->
+  <section class="stage" data-gate="0">
+    <div class="stage-head">
+      <div class="stage-no">5</div>
+      <div class="stage-title">Install</div>
+      <div class="stage-sys">Pull Log v5 &mdash; on the phone</div>
+    </div>
+    <div class="stage-body">
+      <div class="step">
+        <div class="chips"><span class="chip c-inst">Installers</span><span class="chip sys">v5</span></div>
+        <h4>Pull at the shelf</h4>
+        <p>Pick the job, check the pull type, scan. Not in the van, not from memory at the end of the day.</p>
+        <div class="note warn">Job, type, direction and quantity all carry over from the last scan. Look at the top of the screen first.</div>
+      </div>
+      <div class="arrow">&rarr;</div>
+      <div class="step">
+        <div class="chips"><span class="chip c-inst">Installers</span><span class="chip sys">v5</span></div>
+        <h4>Wire on leaving</h4>
+        <p>Scan the box label, type the feet left. Out minus left is what went in the wall.</p>
+        <div class="note warn">Read the real number off the box. This one goes straight onto an invoice.</div>
+      </div>
+      <div class="arrow">&rarr;</div>
+      <div class="step">
+        <div class="chips"><span class="chip c-inst">Installers</span><span class="chip sys">v5</span></div>
+        <h4>Returns</h4>
+        <p><b>Bringing back</b> &rarr; Shelf or My van. Everything scanned comes off the job.</p>
+        <div class="note">Append-only: undo writes a reversing line, it never erases. Undo freely.</div>
+      </div>
+      <div class="arrow">&rarr;</div>
+      <div class="step">
+        <div class="chips"><span class="chip c-inst">Installers</span></div>
+        <h4>Clear the red bar</h4>
+        <p>Usually a scan with no job. <b>Loose ends</b> &rarr; Identify or Move to job. Same day.</p>
+        <div class="note stop">A pull with no job doesn't bill, doesn't come off stock and doesn't show on the job.</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 6 ───────────────────────────────────────────────── -->
+  <section class="stage" data-gate="1">
+    <div class="stage-head">
+      <div class="stage-no">6</div>
+      <div class="stage-title">Bill</div>
+      <div class="stage-sys">art-billing &mdash; overnight</div>
+    </div>
+    <div class="stage-body">
+      <div class="step gate">
+        <div class="chips"><span class="chip c-auto">Automatic</span></div>
+        <h4>Overnight run</h4>
+        <p>Scans become invoices; returns become credit memos. Invoiced mid-morning so a morning return nets out against yesterday's pull.</p>
+        <div class="note stop">Sandbox-proven, never run against the real company. Recommendation: manual January, live 1 February.</div>
+      </div>
+      <div class="arrow">&rarr;</div>
+      <div class="step">
+        <div class="chips"><span class="chip c-auto">Automatic</span><span class="chip c-terry">Terry</span></div>
+        <h4>What bills how</h4>
+        <p><b>Product</b> as it leaves. <b>Labour</b> as quoted, by stage. <b>Wire</b> at quote, $0 over. <b>Shades</b> when they go out.</p>
+        <div class="note">Hours added after billing bill next morning. Hours removed are flagged, never auto-credited.</div>
+      </div>
+      <div class="arrow">&rarr;</div>
+      <div class="step">
+        <div class="chips"><span class="chip c-brian">Brian</span></div>
+        <h4>Extras held</h4>
+        <p>Over-quote and off-quote items wait for approval. Nobody gets a surprise invoice.</p>
+      </div>
+      <div class="arrow">&rarr;</div>
+      <div class="step">
+        <div class="chips"><span class="chip c-auto">Automatic</span><span class="chip sys">QBO</span></div>
+        <h4>Internal invoices</h4>
+        <p>One per run. <b>Never edited.</b> These are the record, not the thing the client sees.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 7 ───────────────────────────────────────────────── -->
+  <section class="stage" data-gate="1">
+    <div class="stage-head">
+      <div class="stage-no">7</div>
+      <div class="stage-title">Collect</div>
+      <div class="stage-sys">QuickBooks &mdash; by hand, on purpose</div>
+    </div>
+    <div class="stage-body">
+      <div class="step gate">
+        <div class="chips"><span class="chip c-brian">Brian</span><span class="chip sys">QBO</span></div>
+        <h4>Progress invoices</h4>
+        <p>Out of Word into QuickBooks. Stages are cumulative &mdash; 10 / 35 / 95 / 100, less what was already invoiced.</p>
+        <div class="note stop">The schedule on the table adds to 105%. Don't issue one until Kevin rules.</div>
+      </div>
+      <div class="arrow">&rarr;</div>
+      <div class="step">
+        <div class="chips"><span class="chip c-terry">Terry</span><span class="chip sys">QBO</span></div>
+        <h4>One-day jobs &amp; service</h4>
+        <p>One-day jobs bill nothing until <b>Job complete</b>. Service calls are listed on the Billing tab &mdash; invoice, then mark Invoiced.</p>
+      </div>
+      <div class="arrow">&rarr;</div>
+      <div class="step">
+        <div class="chips"><span class="chip c-terry">Terry</span><span class="chip c-brian">Brian</span></div>
+        <h4>Send it</h4>
+        <p><b>Nothing emails a customer automatically.</b> Invoices go out by hand, on purpose.</p>
+        <div class="note ok">The safety catch: the system can be wrong without a customer ever seeing it.</div>
+      </div>
+      <div class="arrow">&rarr;</div>
+      <div class="step">
+        <div class="chips"><span class="chip c-auto">Automatic</span><span class="chip sys">QBO</span></div>
+        <h4>Cash</h4>
+        <p>Deposits sit as credits on the customer's AR and are reclassed at year end.</p>
+        <div class="note warn">Posting must never auto-apply credits &mdash; Kevin's ruling.</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- data flow -->
+  <div class="data">
+    <h3>What talks to what</h3>
+    <p>Four systems, and the one key that joins them.</p>
+    <div class="pipes">
+      <div class="pipe"><span class="sys s-si">D-Tools SI</span><span class="to">&rarr;</span><span class="sys s-qbo">QuickBooks</span>
+        <span class="d">Sold project becomes an estimate. Estimate number = project number. Items created from SI, never by hand.</span></div>
+      <div class="pipe"><span class="sys s-qbo">QuickBooks</span><span class="to">&rarr;</span><span class="sys s-sp">SharePoint</span>
+        <span class="d"><span style="font-family:var(--mono)">art-billing</span> reads estimates into FulfillJobs / FulfillLines, so v5 knows what was quoted.</span></div>
+      <div class="pipe"><span class="sys s-v5">Pull Log v5</span><span class="to">&rarr;</span><span class="sys s-sp">SharePoint</span>
+        <span class="d">Every scan appends a row to FulfillPulls with a ScanId. Quantities are derived, never overwritten.</span></div>
+      <div class="pipe"><span class="sys s-sp">SharePoint</span><span class="to">&rarr;</span><span class="sys s-qbo">QuickBooks</span>
+        <span class="d">Overnight: scans post as invoices, returns as credit memos. Only the sync writes the Qbo&ast; columns.</span></div>
+      <div class="pipe"><span class="sys s-v5">Barcode</span><span class="to">&rarr;</span><span class="sys s-si">Model</span><span class="to">&rarr;</span><span class="sys s-qbo">QBO item</span>
+        <span class="d">The item name in QuickBooks <i>is</i> the D-Tools model. The RepairQ SKU drops out of the chain entirely.</span></div>
+      <div class="pipe"><span class="sys" style="background:rgba(100,107,132,.18);color:var(--text-mid)">RepairQ</span><span class="to">&times;</span>
+        <span class="d">Off from 1 January. Check nothing still reads it &mdash; <span style="font-family:var(--mono)">stockpush.mjs</span> needs repointing.</span></div>
+    </div>
+  </div>
+
+  <div class="foot">
+    Written 23 Dec 2026 for the 1 Jan 2027 changeover &middot; ART, a division of 10275793 Manitoba Ltd.<br>
+    Detail behind each stage lives in <b>January Training</b>: 00_Cutover_Gap_Check &middot; 01_Salesmen &middot; 02_Brian &amp; Terry &middot; 03_Installers
+  </div>
+</div>
+
+<script>
+(function(){
+  var gatesOn = false, folded = false;
+  var bG = document.getElementById('tGates'), bF = document.getElementById('tFold');
+  var stages = Array.prototype.slice.call(document.querySelectorAll('.stage'));
+
+  bG.addEventListener('click', function(){
+    gatesOn = !gatesOn;
+    bG.classList.toggle('on', gatesOn);
+    stages.forEach(function(s){
+      s.classList.toggle('hidden', gatesOn && s.dataset.gate !== '1');
+      if (gatesOn) {
+        s.querySelectorAll('.step').forEach(function(st){
+          st.classList.toggle('hidden', !st.classList.contains('gate'));
+        });
+        s.querySelectorAll('.arrow').forEach(function(a){ a.classList.add('hidden'); });
+      } else {
+        s.querySelectorAll('.step,.arrow').forEach(function(e){ e.classList.remove('hidden'); });
+      }
+    });
+  });
+
+  bF.addEventListener('click', function(){
+    folded = !folded;
+    bF.textContent = folded ? 'Expand all' : 'Collapse all';
+    stages.forEach(function(s){ s.classList.toggle('collapsed', folded); });
+  });
+
+  stages.forEach(function(s){
+    s.querySelector('.stage-head').addEventListener('click', function(){
+      s.classList.toggle('collapsed');
+    });
+  });
+})();
+</script>
+</body>
+</html>
