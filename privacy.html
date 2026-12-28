@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="theme-color" content="#0f1117">
+<title>Privacy Policy — ART Fulfilment Sync</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="art-theme.css">
+<link rel="stylesheet" href="legal-style.css">
+</head>
+<body>
+
+<header>
+  <div class="header-inner">
+    <div class="art-mark">
+      <div class="art-mark-row">
+        <span class="art-mark-box">ART</span>
+        <span class="art-mark-name">Advanced Residential Technology</span>
+      </div>
+    </div>
+  </div>
+</header>
+
+<main>
+  <h1>Privacy Policy</h1>
+  <div class="updated">ART Fulfilment Sync · last updated 28 December 2026</div>
+
+  <p class="lede">ART Fulfilment Sync is an internal tool. It is not offered to the
+  public, has no customers other than us, and sends no data to anyone outside the
+  business.</p>
+
+  <h2>Who this is</h2>
+  <p>ART Fulfilment Sync is operated by <strong>10275793 Manitoba Ltd</strong>, trading
+  as Advanced Residential Technology (ART), of Winnipeg, Manitoba, Canada. It is used
+  only by our own staff, on our own company data.</p>
+
+  <h2>What the application does</h2>
+  <p>It moves our own business records between systems we already pay for, so the same
+  figures do not have to be typed into each of them:</p>
+  <ul>
+    <li><strong>D-Tools SI</strong> — our quoting and project system</li>
+    <li><strong>Microsoft SharePoint</strong> — our own Microsoft 365 tenant, where the
+    working lists and the tools on this site live</li>
+    <li><strong>QuickBooks Online</strong> — our accounting file</li>
+  </ul>
+
+  <h2>What it reads and writes in QuickBooks</h2>
+  <p>Through Intuit's accounting API, and only on the QuickBooks company our own staff
+  signs it in to, it may read and write:</p>
+  <ul>
+    <li>Products and services, including quantities on hand</li>
+    <li>Estimates, invoices and credit memos</li>
+    <li>Purchase orders</li>
+    <li>Customers, and the accounts, classes and tax codes a line is posted to</li>
+  </ul>
+  <p>It does not read or write payroll, banking, or payment-card data, and it does not
+  ask for those permissions.</p>
+
+  <h2>Personal information</h2>
+  <p>The records it handles are business records. Some carry the ordinary contact details
+  of a customer or an employee — a name, a site address, a work email or phone number —
+  because an estimate or an invoice carries them.</p>
+  <p>That information is used only to do the job the record is for: ordering the right
+  product to the right address, invoicing the right customer, and recording who pulled
+  what. It is never sold, rented, shared for advertising, or used to build a profile of
+  anybody.</p>
+
+  <h2>Where the data goes</h2>
+  <p>Nowhere new. The application moves data between the three systems above, all of
+  which the business already holds accounts with, and keeps its working copies in our own
+  Microsoft 365 tenant. Nothing is copied to a server of ours, because we do not run one
+  — the automation runs as scheduled jobs on GitHub Actions and keeps nothing after a run
+  finishes.</p>
+  <p>We do not use third-party analytics, advertising or tracking of any kind in this
+  application or on this site.</p>
+
+  <h2>How access is secured</h2>
+  <ul>
+    <li>Sign-in to QuickBooks uses Intuit's OAuth 2.0. We never see or store a
+    QuickBooks password.</li>
+    <li>The refresh token is held encrypted, in a SharePoint list with inherited
+    permissions removed, readable only by the automation and site administrators.</li>
+    <li>Credentials are kept as encrypted repository secrets. None appear in source code,
+    which is why the code can sit in a public repository.</li>
+    <li>Staff sign in to the tools on this site with their own Advance Electronics
+    Microsoft account.</li>
+  </ul>
+
+  <h2>How long it is kept</h2>
+  <p>The working lists are kept for as long as the business needs them for operations,
+  warranty and the record-keeping periods Canadian tax law requires. The authorisation to
+  reach QuickBooks can be withdrawn at any time from inside QuickBooks, under Apps, which
+  stops all further access immediately.</p>
+
+  <h2>Children</h2>
+  <p>The application is a business tool. It is not directed at children and is not used by
+  them.</p>
+
+  <h2>Changes</h2>
+  <p>If what the application does changes, this page is updated and the date at the top
+  changes with it.</p>
+
+  <h2>Contact</h2>
+  <p>Questions about this policy go to Trevor Siepman at Advanced Residential
+  Technology, 1300 Portage Avenue, Winnipeg, Manitoba, Canada, or <a href="mailto:art@advance.mb.ca">art@advance.mb.ca</a>.</p>
+</main>
+
+<footer>
+  <a href="./">← ART Tools</a> · <a href="eula.html">End-User Licence Agreement</a>
+</footer>
+
+</body>
+</html>

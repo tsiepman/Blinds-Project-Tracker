@@ -1,0 +1,48 @@
+/* Shared layout for the two legal pages Intuit requires a link to.
+   Kept apart from art-theme.css so the tools' stylesheet stays about tools. */
+
+* { margin: 0; padding: 0; box-sizing: border-box; }
+
+body {
+  background: var(--bg);
+  color: var(--text, #e6e8ee);
+  font-family: 'Inter', system-ui, -apple-system, sans-serif;
+  line-height: 1.65;
+  -webkit-font-smoothing: antialiased;
+}
+
+header { border-bottom: 1px solid var(--border); background: var(--surface); }
+.header-inner {
+  max-width: 760px; margin: 0 auto; padding: 22px 20px;
+  display: flex; align-items: baseline; gap: 14px; flex-wrap: wrap;
+}
+
+main { max-width: 760px; margin: 0 auto; padding: 40px 20px 72px; }
+
+h1 { font-size: 28px; font-weight: 700; letter-spacing: -0.01em; margin-bottom: 6px; }
+.updated { color: var(--text3, #8b91a3); font-size: 13px; margin-bottom: 32px; }
+
+h2 {
+  font-size: 15px; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase;
+  color: var(--accent, #e34a4a); margin: 34px 0 10px;
+}
+
+p, li { font-size: 15px; color: var(--text2, #c6cad6); }
+p { margin-bottom: 14px; }
+ul { margin: 0 0 14px 20px; }
+li { margin-bottom: 7px; }
+strong { color: var(--text, #e6e8ee); font-weight: 600; }
+
+.lede {
+  font-size: 16px; color: var(--text, #e6e8ee);
+  border-left: 3px solid var(--accent-deep, #B1171C);
+  padding: 2px 0 2px 16px; margin-bottom: 8px;
+}
+
+a { color: var(--accent, #e34a4a); }
+
+footer {
+  max-width: 760px; margin: 0 auto; padding: 0 20px 48px;
+  color: var(--text3, #8b91a3); font-size: 13px;
+}
+footer a { color: var(--text3, #8b91a3); }
