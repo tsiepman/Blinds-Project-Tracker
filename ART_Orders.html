@@ -109,6 +109,16 @@
   .jl-main { flex: 1; min-width: 0; }
   .jl-vendor { font-size: 11.5px; color: var(--text3); min-width: 8em; text-align: right; }
   .jl .line-qty { font-size: 15px; }
+  /* Partial ordering. 40 needed, 20 on the shelf, order 10 now: the OrderedLines store has
+     always held a quantity per line and the arithmetic has always been
+     have = min(orderedQty, need) -- only the checkbox was all-or-nothing, so there was no
+     way to type 10. This box is that missing control. */
+  .jl-ord input {
+    width: 4.5em; text-align: right; font-family: var(--mono); font-size: 14px;
+    background: var(--surface2, #1a1a1a); color: inherit; border: 1px solid var(--border);
+    border-radius: 6px; padding: 4px 6px;
+  }
+  .jl-ord input:disabled { opacity: .45; }
 
   .empty { text-align: center; color: var(--text3); padding: 40px 16px; font-size: 13px; }
   .banner { background: var(--yellow-dim); color: var(--yellow); text-align: center; padding: 7px; font-size: 12.5px; font-weight: 600; }
@@ -846,6 +856,11 @@ function jobCard(j, i) {
           '<div class="line-box"><input type="checkbox" aria-label="' + esc(l.model) + ' ordered"' + (done ? ' checked' : '') + (busy ? ' disabled' : '') + ' onchange="jobLine(' + i + ',' + n + ',this.checked)"></div>' +
           '<div class="jl-main"><div class="line-model">' + esc(l.model) + part + '</div><div class="line-desc">' + esc(l.desc) + '</div></div>' +
           '<div class="jl-vendor">' + esc(l.vendor || 'no vendor') + '</div>' +
+          '<div class="jl-ord"><input type="number" min="0" step="any" max="' + l.need + '"' +
+            ' aria-label="quantity of ' + esc(l.model) + ' ordered"' +
+            ' title="How many were ordered. Blank or 0 clears the mark; the rest stays on the list."' +
+            ' value="' + (l.have > 0 ? l.have : '') + '"' + (busy ? ' disabled' : '') +
+            ' onchange="jobQty(' + i + ',' + n + ',this.value)"></div>' +
           '<div class="line-qty">' + qty(l.need, l.bulk) + '</div></div>';
       }).join('');
     };
@@ -1011,6 +1026,22 @@ async function pdClear(i) {
 async function jobLine(i, n, on) {
   const l = jobRefs[i] && jobRefs[i].lines[n]; if (!l) return;
   if (await setMarks([[l.key, on ? l.need : null]])) toast(on ? '✓ Marked ordered' : 'Unmarked');
+  render();
+}
+
+/* Mark part of a line ordered. The checkbox beside it still means all-or-nothing; this is
+   for "we need 40, we have 20, order 10 now". Anything at or above the need is stored as
+   the whole need rather than the typed figure, so a line can never read as over-ordered,
+   and 0 or blank clears the mark entirely so the line goes back on the list in full. */
+async function jobQty(i, n, raw) {
+  const l = jobRefs[i] && jobRefs[i].lines[n]; if (!l) return;
+  const v = parseFloat(raw);
+  const q = !Number.isFinite(v) || v <= 0 ? null : Math.min(v, l.need);
+  if (await setMarks([[l.key, q]])) {
+    toast(q === null ? 'Unmarked'
+      : q >= l.need ? '✓ Marked ordered'
+      : '✓ ' + qty(q, l.bulk) + ' of ' + qty(l.need, l.bulk) + ' marked ordered');
+  }
   render();
 }
 
