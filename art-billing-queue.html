@@ -289,6 +289,26 @@
   }
   .btn-invoice:hover { background: rgba(34,197,94,0.22); }
 
+  /* Deliberately not green. Pushing to QuickBooks is a step on the way, not the finish
+     line, and the two buttons sit side by side. */
+  .btn-push {
+    background: var(--surface2);
+    color: var(--text-mid);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    font-family: var(--font);
+    font-size: 12px;
+    font-weight: 600;
+    padding: 5px 12px;
+    cursor: pointer;
+    transition: background 0.15s;
+    white-space: nowrap;
+  }
+  .btn-push:hover { background: var(--surface); color: var(--text); }
+
+  .pushed-yes { font-size: 11px; font-weight: 600; color: var(--green); white-space: nowrap; }
+  .pushed-no { color: var(--text-dim); font-size: 12px; }
+
   .btn-delete {
     background: transparent;
     color: var(--text-dim);
@@ -491,6 +511,7 @@
           <th>Client</th>
           <th>Project</th>
           <th>Phase</th>
+          <th>In QB</th>
           <th>D-Tools #</th>
           <th>CO #</th>
           <th>Rep</th>
@@ -566,7 +587,15 @@ const PHASES = [
 // if missing, so the list schema keeps itself in sync with the code.
 const REQUIRED_COLUMNS = [
   { name: 'Phase', text: {} },
-  { name: 'Notes', text: { allowMultipleLines: true, appendChangesToExistingText: false, linesForEditing: 4 } }
+  { name: 'Notes', text: { allowMultipleLines: true, appendChangesToExistingText: false, linesForEditing: 4 } },
+  /* Pushed is NOT Invoiced. From January a salesman queues a sold job, and Brian's first
+     touch is transferring the estimate into QuickBooks and taking the 10% deposit -- at
+     which point nothing has been invoiced and nothing has left the shop. Marking that as
+     invoiced would count a deposit in "Invoiced this month", so it gets its own flag and
+     the entry stays pending until a real invoice goes out. */
+  { name: 'Pushed', boolean: {} },
+  { name: 'PushedDate', dateTime: { displayAs: 'default' } },
+  { name: 'PushedBy', text: {} }
 ];
 
 // Users who can mark as invoiced (matched against AD display name)
@@ -677,6 +706,9 @@ async function getSiteAndList() {
         { name: 'Invoiced',     boolean: {} },
         { name: 'InvoicedDate', dateTime: { displayAs: 'default' } },
         { name: 'InvoicedBy',   text: {} },
+        { name: 'Pushed',       boolean: {} },
+        { name: 'PushedDate',   dateTime: { displayAs: 'default' } },
+        { name: 'PushedBy',     text: {} },
       ],
       list: { template: 'genericList' }
     })
@@ -778,6 +810,16 @@ function canInvoice() {
 function phaseCell(phase) {
   if (!phase) return '<span class="phase-none">—</span>';
   return `<span class="phase-pill">${esc(phase)}</span>`;
+}
+
+/* Whether the estimate has been transferred into QuickBooks. Says who and when on hover,
+   because "did somebody already push this?" is the question this column exists to answer. */
+function pushedCell(item) {
+  if (!item.Pushed) return '<span class="pushed-no">—</span>';
+  const who = item.PushedBy || '';
+  const when = item.PushedDate ? fmtDate(item.PushedDate) : '';
+  const title = [who, when].filter(Boolean).join(' · ');
+  return `<span class="pushed-yes" title="${esc(title)}">✓ in QB</span>`;
 }
 
 function noteText(note) {
@@ -914,7 +956,7 @@ function render() {
   // Pending table
   const pb = document.getElementById('body-pending');
   if (pending.length === 0) {
-    pb.innerHTML = `<tr><td colspan="12"><div class="empty"><strong>Queue is clear</strong>Nothing pending invoice right now.</div></td></tr>`;
+    pb.innerHTML = `<tr><td colspan="13"><div class="empty"><strong>Queue is clear</strong>Nothing pending invoice right now.</div></td></tr>`;
   } else {
     pending.sort((a, b) => new Date(a.Created) - new Date(b.Created));
     pb.innerHTML = pending.map(item => {
@@ -926,6 +968,7 @@ function render() {
         <td>${item.ClientName || '—'}</td>
         <td>${item.ProjectName || '—'}</td>
         <td>${phaseCell(item.Phase)}</td>
+        <td>${pushedCell(item)}</td>
         <td style="color:var(--text-mid);font-size:12px">${item.DToolsNum || '—'}</td>
         <td style="color:var(--text-mid);font-size:12px">${item.CONum || '—'}</td>
         <td style="color:var(--text-mid);font-size:12px">${item.SalesRep || '—'}</td>
@@ -934,6 +977,7 @@ function render() {
         <td style="color:var(--text-mid);font-size:12px">${fmtDate(item.Created)}</td>
         <td><span class="age ${age.cls}">${age.text}</span></td>
         <td style="display:flex;gap:6px;align-items:center">
+          ${canInvoice() && !item.Pushed ? `<button class="btn-push" onclick="markPushed('${item.id}')">Pushed to QB</button>` : ''}
           ${canInvoice() ? `<button class="btn-invoice" onclick="markInvoiced('${item.id}')">Mark invoiced</button>` : ''}
           <button class="btn-delete" onclick="deleteItem('${item.id}', '${(item.ClientName || item.ProjectName || 'this item').replace(/'/g, "\\'")}')">✕</button>
         </td>
@@ -1070,6 +1114,33 @@ async function markInvoiced(id) {
     }
     render();
     toast('Marked as invoiced ✓', 'success');
+  } catch(e) {
+    toast('Failed to update. Try again.', 'error');
+    console.error(e);
+  }
+}
+
+/* Brian's first touch on a sold job: the estimate is now in QuickBooks. The entry stays in
+   the pending list, because nothing has been invoiced -- see REQUIRED_COLUMNS above. */
+async function markPushed(id) {
+  if (!canInvoice()) { toast('You don\'t have permission to update items.', 'error'); return; }
+
+  try {
+    const now = new Date().toISOString();
+    const displayName = BILLING_DISPLAY[currentUser] || currentUser;
+    await updateItem(id, {
+      Pushed: true,
+      PushedDate: now,
+      PushedBy: displayName
+    });
+    const item = allItems.find(i => i.id === id);
+    if (item) {
+      item.Pushed = true;
+      item.PushedDate = now;
+      item.PushedBy = displayName;
+    }
+    render();
+    toast('Marked as pushed to QuickBooks ✓', 'success');
   } catch(e) {
     toast('Failed to update. Try again.', 'error');
     console.error(e);

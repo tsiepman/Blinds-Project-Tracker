@@ -84,6 +84,9 @@
   .bar.est { border: 1px dashed rgba(255,255,255,.45); color: rgba(255,255,255,.8); }
   .bar.est.rough { background: var(--rough-est); }
   .bar.est.finish { background: var(--fin-est); }
+  /* A solid edge rather than a dashed one: the date is deliberate, even though the length
+     is still an estimate from the quoted hours. */
+  .bar.est.fixed { border-style: solid; border-color: rgba(255,255,255,.65); }
   .today { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--yellow); z-index: 2; opacity: .85; }
   .todaycap { position: absolute; top: 0; transform: translateX(-50%); background: var(--yellow); color: #1a1a1a; font-size: .7em; font-weight: 700; padding: .1em .4em; border-radius: 0 0 .25em .25em; z-index: 3; }
 
@@ -118,6 +121,11 @@ const SITE_HOSTNAME = 'advanceelectronics.sharepoint.com';
 const SITE_PATH = '/sites/ART43';
 const SCOPES = ['https://graph.microsoft.com/Sites.ReadWrite.All', 'offline_access'];
 const LIST = 'SchedProjects';
+/* Dates somebody set by hand on the Orders page, because the D-Tools placeholder was stale
+   and republishing a project to move one date is more trouble than it is worth. Read-only
+   here: the board shows them, the Orders page sets them. A phase with an override starts on
+   that date; its length still comes from the quoted hours. */
+const DATES_LIST = 'ProjectDates';
 
 const MONTHS_AHEAD = 5;          // plus the current month = a 6-month window
 // Jobs below this price stay off the wall. A wall display is readable at about thirty
@@ -139,7 +147,8 @@ const KIOSK = (() => {
   } catch { return !!m && m[2] !== 'off'; }
 })();
 
-let msalInstance = null, siteId = null, listId = null;
+let msalInstance = null, siteId = null, listId = null, datesListId = null;
+let dateOverrides = new Map();     // project number -> { Rough, Finish }
 let rows = [], usingSample = false;
 
 /* ---------- auth + graph ---------- */
@@ -194,6 +203,15 @@ async function load() {
       if (!d['@odata.nextLink']) break;
       url = d['@odata.nextLink'].replace('https://graph.microsoft.com/v1.0', '');
     }
+    // Overrides are optional and must never stop the board drawing.
+    try {
+      if (!datesListId) datesListId = (await graph('/sites/' + siteId + '/lists/' + DATES_LIST)).id;
+      const d = await graph('/sites/' + siteId + '/lists/' + datesListId + '/items?expand=fields&$top=999');
+      dateOverrides = new Map((d && d.value || [])
+        .filter(i => (i.fields || {}).Title)
+        .map(i => [numKey(i.fields.Title), i.fields]));
+    } catch (e) { console.warn('ProjectDates not read:', e); }
+
     rows = all.map(i => i.fields || {})
       .filter(f => Number(f.Price || 0) >= MIN_PRICE)
       // Lost, On Hold and Estimating jobs are not being worked, so they have no place on a
@@ -245,6 +263,16 @@ function taskPhaseOf(t) {
 }
 function isPlaceholder(t) { return t.placeholder === true || /placeholder|tentative/i.test(String(t.name || '')); }
 
+/* Project numbers compared loosely, so ADVAN-4283 and "advan 4283" are the same job.
+   Must match the Orders page, which writes these rows. */
+function numKey(s) { return String(s ?? '').replace(/[^A-Za-z0-9]/g, '').toUpperCase(); }
+/** An overridden YYYY-MM-DD for a phase, or '' when none is set. */
+function overrideDate(number, phase) {
+  const o = dateOverrides.get(numKey(number));
+  const v = o ? String((phase === 'roughIn' ? o.Rough : o.Finish) || '').trim() : '';
+  return /^\d{4}-\d\d-\d\d$/.test(v) ? v : '';
+}
+
 /* ---------- dates ----------
    Plain YYYY-MM-DD throughout with local-time parsing, matching the rest of the suite.
    Feeding an ISO string with a Z suffix into Date() shifts days across timezones. */
@@ -284,6 +312,19 @@ function segmentsFor(p, range) {
     const ts = p.tasks.filter(t => t.start && taskPhaseOf(t) === phase).sort((a, b) => a.start.localeCompare(b.start));
     const real = ts.filter(t => !isPlaceholder(t)), held = ts.filter(isPlaceholder);
     const days = p.days[phase];
+
+    /* 0. A date set by hand beats everything, including real tasks -- somebody looked at
+       this job and said when the phase starts, and that is newer information than a task
+       nobody republished. Drawn as an estimate, because it is a judgement, not a booking.
+       Length still comes from the quoted hours. */
+    const fixed = overrideDate(p.number, phase);
+    if (fixed) {
+      const len = days || 1;
+      const to = iso(addDays(parseD(fixed), len - 1));
+      segs.push({ phase, from: fixed, to, est: true, fixed: true, label: (days ? days + 'd' : '') + ' set' });
+      cursor = addDays(parseD(to), 7);
+      continue;
+    }
 
     if (real.length) {
       let s = real[0].start, e = real[0].end || real[0].start;
@@ -399,9 +440,12 @@ function render() {
       // word from across a room, and the colour plus the row label already carry it.
       // Roughly 0.75% of the track per character at this type size.
       const label = (!compact && w > 3.5 && s.label.length * 0.75 < w) ? esc(s.label) : '';
-      const cls = 'bar ' + (s.phase === 'roughIn' ? 'rough' : 'finish') + (s.est ? ' est' : '');
+      const cls = 'bar ' + (s.phase === 'roughIn' ? 'rough' : 'finish') + (s.est ? ' est' : '') + (s.fixed ? ' fixed' : '');
+      // A hand-set date says so on hover. Looking at a bar and not knowing whether it came
+      // from D-Tools or from somebody on the Orders page is the thing to avoid.
+      const how = s.fixed ? ' (date set on the Orders page)' : s.est ? ' (estimated)' : '';
       return '<div class="' + cls + '" style="left:' + l + '%;width:' + w + '%" title="' +
-        esc((s.phase === 'roughIn' ? 'Rough-In' : 'Finish') + (s.est ? ' (estimated)' : '') + ' · ' + s.from + ' → ' + s.to + ' · ' + s.label) +
+        esc((s.phase === 'roughIn' ? 'Rough-In' : 'Finish') + how + ' · ' + s.from + ' → ' + s.to + ' · ' + s.label) +
         '">' + label + '</div>';
     }).join('');
     // Compact rows have no second line, so the builder rides inline with the job name —

@@ -85,6 +85,21 @@
   .job-name { font-weight: 600; font-size: 14px; min-width: 0; }
   .job-client { font-size: 12.5px; color: var(--text2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .job-dates { font-size: 11.5px; color: var(--text3); white-space: nowrap; flex-shrink: 0; }
+  /* A date somebody set by hand reads brighter than one from D-Tools, so the two are never
+     mistaken for each other at a glance. */
+  .job-dates.fixed { color: var(--text2, var(--text-mid, #c9c9c9)); }
+  .job-dates .pin { font-size: 8px; vertical-align: middle; opacity: 0.8; }
+
+  .pd { border-bottom: 1px solid var(--border); padding: 10px 12px 12px; }
+  .pd-row { display: flex; gap: 12px; align-items: flex-end; flex-wrap: wrap; }
+  .pd-f { display: flex; flex-direction: column; gap: 4px; font-size: 11px; color: var(--text3); }
+  .pd-f input {
+    background: var(--surface2, #1a1a1a); color: inherit; border: 1px solid var(--border);
+    border-radius: 6px; padding: 5px 8px; font-family: inherit; font-size: 12px;
+  }
+  .pd-why { flex: 1 1 180px; }
+  .pd-why input { width: 100%; }
+  .pd-note { margin-top: 8px; font-size: 11px; color: var(--text3); line-height: 1.5; }
   .job-acts { display: flex; gap: 6px; flex-wrap: wrap; margin-left: auto; }
   .job-body { border-top: 1px solid var(--border); }
   .job-phase { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--text3); font-weight: 700; padding: 9px 16px 4px; background: var(--surface2); }
@@ -179,7 +194,7 @@ const CLIENT_ID = '7b0d92bf-6e34-497e-9938-7860ba268631';
 const SITE_HOSTNAME = 'advanceelectronics.sharepoint.com';
 const SITE_PATH = '/sites/ART43';
 const SCOPES = ['https://graph.microsoft.com/Sites.ReadWrite.All', 'offline_access'];
-const LIST = { projects: 'SchedProjects', lead: 'LeadTimes', ordered: 'OrderedLines', stock: 'StockSnapshot' };
+const LIST = { projects: 'SchedProjects', lead: 'LeadTimes', ordered: 'OrderedLines', stock: 'StockSnapshot', dates: 'ProjectDates' };
 
 // A supplier who is unreliable gets a longer lead time, not a longer buffer, so one
 // global week is enough and there is no reason to vary it per vendor.
@@ -189,6 +204,18 @@ const DEFAULT_LEAD_WEEKS = 2;
 let msal_ = null, siteId = null, listIds = {};
 let projects = [], leadTimes = [];
 let ordered = new Map();            // "job|model" -> { id, qty } -- see "marking ordered"
+/* Project number -> { id, Rough, Finish, SetBy, SetAt, Why }. A date set here beats the
+   D-Tools tasks for ordering AND for the Project Board, which reads the same list.
+
+   Why it exists: the dates come from placeholder tasks in D-Tools, and a change only
+   reaches us if somebody republishes the project. Most of the time the placeholder is
+   simply stale -- the schedule is understood, nobody updated the task. Rather than make
+   people go back into D-Tools and republish to fix an order-by date, they set it here.
+
+   It does NOT fix the D-Tools schedule, and the page says so: an overridden date is shown
+   with what D-Tools still thinks beside it, so the divergence is visible rather than
+   silent. If the real schedule is wrong, that is a separate job in D-Tools. */
+let dateOverrides = new Map();
 let usingSample = false;
 let horizonWeeks = 8;
 let showCovered = false;          // lines fully covered by stock are hidden unless asked for
@@ -276,10 +303,11 @@ function setStatus(cls, txt) { const e = document.getElementById('spStatus'); e.
 async function load() {
   setStatus('loading', 'Loading…');
   try {
-    const [pr, lt, od] = await Promise.all([
+    const [pr, lt, od, pd] = await Promise.all([
       items(LIST.projects),
       items(LIST.lead).catch(() => []),      // optional until populated
-      items(LIST.ordered).catch(() => [])
+      items(LIST.ordered).catch(() => []),
+      items(LIST.dates).catch(() => [])      // optional: no overrides set yet
     ]);
     projects = pr.map(i => i.fields || {});
     // Keep the SharePoint item id alongside the fields, or saving an edit would create
@@ -287,6 +315,8 @@ async function load() {
     leadTimes = lt.map(i => ({ id: i.id, ...(i.fields || {}) }));
     ordered = new Map(od.filter(i => (i.fields || {}).LineKey)
       .map(i => [i.fields.LineKey, { id: i.id, qty: parseOrderedQty(i.fields.Title) }]));
+    dateOverrides = new Map(pd.filter(i => (i.fields || {}).Title)
+      .map(i => [numKey(i.fields.Title), { id: i.id, ...i.fields }]));
     sessionDone.clear();
     try {
       const st = await items(LIST.stock);
@@ -412,7 +442,26 @@ function duePhase(ts) {
      all finished       -> the finished dates, so product never marked ordered still shows late
      nothing            -> rough-in on the project start; finish a week after rough-in
                            ends, rough-in's length coming from its quoted hours */
+/* Project numbers are compared loosely. ADVAN-4283 and advan 4283 are the same job, and a
+   row saved with a stray space must not quietly become a second, ignored override. */
+function numKey(s) { return String(s ?? '').replace(/[^A-Za-z0-9]/g, '').toUpperCase(); }
+/** Who is signed in, for stamping a date override. Blank rather than wrong if MSAL has no name. */
+function whoAmI() {
+  try { const a = msal_ && msal_.getAllAccounts()[0]; return String((a && (a.name || a.username)) || ''); }
+  catch { return ''; }
+}
+function overrideOf(p) { return dateOverrides.get(numKey(p.ProjectNumber || p.Title || '')) || null; }
+/** An overridden YYYY-MM-DD for a phase, or '' when none is set. */
+function overrideDate(p, phase) {
+  const o = overrideOf(p);
+  const v = o ? String((phase === 'roughIn' ? o.Rough : o.Finish) || '').trim() : '';
+  return /^\d{4}-\d\d-\d\d$/.test(v) ? v : '';
+}
+
 function phaseDate(p, phase) {
+  // A date somebody set by hand wins. It is the whole point of the list.
+  const fixed = overrideDate(p, phase);
+  if (fixed) return fixed;
   let tasks = [];
   try { tasks = JSON.parse(p.TasksJson || '[]'); } catch {}
   const span = ph => {
@@ -692,9 +741,14 @@ function jobList() {
       try { spans = JSON.parse(p.TasksJson || '[]'); } catch { spans = []; }
       const phaseStart = ph => {
         const due = duePhase(spans.filter(t => t.phase === ph && t.start));
+        const dtools = !due ? '' : due.done ? '' : due.tasks.map(t => t.start).sort()[0];
+        // An overridden date replaces it, but D-Tools' own is carried along so the card can
+        // show both. Hiding what D-Tools says would make the two quietly drift apart.
+        const fixed = overrideDate(p, ph);
+        if (fixed) return { date: fixed, placeholder: false, fixed: true, dtools };
         if (!due) return { date: '', placeholder: false };
         if (due.done) return { date: '', placeholder: false, done: true };
-        return { date: due.tasks.map(t => t.start).sort()[0], placeholder: due.placeholder };
+        return { date: dtools, placeholder: due.placeholder };
       };
       return { p, lines, done: lines.filter(l => l.have >= l.need).length,
                rough: phaseStart('roughIn'), finish: phaseStart('finish') };
@@ -760,9 +814,12 @@ function phaseDates(j) {
     : d && d.done ? label + ' done' : '';
   const parts = [bit('Rough-in', j.rough), bit('Finish', j.finish)].filter(Boolean);
   if (!parts.length) return '';
-  const tip = (j.rough && j.rough.placeholder) || (j.finish && j.finish.placeholder)
+  const fixed = (j.rough && j.rough.fixed) || (j.finish && j.finish.fixed);
+  const tip = fixed ? ' title="A date set here, not D-Tools. Open the job to see what D-Tools still says."'
+    : (j.rough && j.rough.placeholder) || (j.finish && j.finish.placeholder)
     ? ' title="~ is a placeholder date, not real scheduling"' : '';
-  return '<span class="job-dates"' + tip + '>' + esc(parts.join(' · ')) + '</span>';
+  return '<span class="job-dates' + (fixed ? ' fixed' : '') + '"' + tip + '>' +
+    (fixed ? '<span class="pin">\u25cf</span> ' : '') + esc(parts.join(' \u00b7 ')) + '</span>';
 }
 
 function jobCard(j, i) {
@@ -792,7 +849,7 @@ function jobCard(j, i) {
           '<div class="line-qty">' + qty(l.need, l.bulk) + '</div></div>';
       }).join('');
     };
-    body = '<div class="job-body">' + group('roughIn', 'Rough-in') + group('finish', 'Finish & trim') + '</div>';
+    body = '<div class="job-body">' + datesEditor(j, i) + group('roughIn', 'Rough-in') + group('finish', 'Finish & trim') + '</div>';
   }
 
   return '<div class="job' + (all ? ' all' : '') + '">' +
@@ -842,6 +899,113 @@ async function jobClear(i) {
   if (!confirm('Clear every ordered mark on ' + (j.p.ProjectNumber || 'this job') + '? Its lines go back on the order list.')) return;
   if (await setMarks(j.lines.filter(l => ordered.has(l.key)).map(l => [l.key, null]))) toast('Marks cleared on ' + (j.p.ProjectNumber || 'the job'));
   render();
+}
+
+/* Set a phase date without going back into D-Tools and republishing.
+
+   What D-Tools says is shown underneath, always, so nobody forgets the schedule in D-Tools
+   is still whatever it was. This changes ordering dates and the Project Board; it does not
+   change the shop schedule. */
+function datesEditor(j, i) {
+  const o = overrideOf(j.p) || {};
+  const dt = ph => {
+    const d = ph === 'roughIn' ? j.rough : j.finish;
+    return d && d.fixed ? (d.dtools || '') : (d && d.date) || '';
+  };
+  const box = (label, which, ph) =>
+    '<label class="pd-f"><span>' + label + '</span>' +
+    '<input type="date" value="' + esc(String(o[which] || '').trim()) + '"' + (busy ? ' disabled' : '') +
+    ' onchange="event.stopPropagation();pdSet(' + i + ',\'' + which + '\',this.value)"></label>';
+
+  const said = [['Rough-in', dt('roughIn')], ['Finish', dt('finish')]]
+    .filter(([, d]) => d).map(([l, d]) => l + ' ' + fmtY(parseD(d))).join(' \u00b7 ');
+  const set = !!(String(o.Rough || '').trim() || String(o.Finish || '').trim());
+
+  return '<div class="pd" onclick="event.stopPropagation()">' +
+    '<div class="pd-row">' +
+      box('Rough-in', 'Rough', 'roughIn') +
+      box('Finish', 'Finish', 'finish') +
+      '<label class="pd-f pd-why"><span>Why</span>' +
+      '<input value="' + esc(String(o.Why || '').trim()) + '" placeholder="optional"' + (busy ? ' disabled' : '') +
+      ' onchange="event.stopPropagation();pdSet(' + i + ',\'Why\',this.value)"></label>' +
+      (set ? '<button class="btn btn-ghost btn-sm" onclick="event.stopPropagation();pdClear(' + i + ')"' + (busy ? ' disabled' : '') + '>Use D-Tools dates</button>' : '') +
+    '</div>' +
+    '<div class="pd-note">' +
+      (said ? 'D-Tools says ' + esc(said) : 'D-Tools has no date for this job') +
+      (set && o.SetBy ? ' \u00b7 set by ' + esc(o.SetBy) + (o.SetAt ? ' on ' + esc(String(o.SetAt).slice(0, 10)) : '') : '') +
+      '. These dates drive ordering and the Project Board. They do not change the schedule in D-Tools.' +
+    '</div>' +
+  '</div>';
+}
+
+/** One field of a project's date override. Creates the row the first time. */
+async function pdSet(i, which, value) {
+  const j = jobRefs[i]; if (!j) return;
+  const number = String(j.p.ProjectNumber || j.p.Title || '').trim();
+  if (!number) { toast('This job has no project number, so a date cannot be saved against it', true); return; }
+  const v = String(value || '').trim();
+  if (which !== 'Why' && v && !/^\d{4}-\d\d-\d\d$/.test(v)) { toast('That date was not understood', true); return; }
+
+  const key = numKey(number);
+  const cur = dateOverrides.get(key) || null;
+  if (cur && String(cur[which] || '').trim() === v) return;        // nothing changed
+
+  if (usingSample) {
+    dateOverrides.set(key, { ...(cur || { Title: number }), [which]: v });
+    render(); return;
+  }
+  if (busy) { toast('Still saving the last change — try again in a moment', true); return; }
+  busy = true;
+  setStatus('loading', 'Saving…');
+  try {
+    const lid = await listId(LIST.dates);
+    const base = '/sites/' + siteId + '/lists/' + lid + '/items';
+    const fields = { [which]: v, SetBy: whoAmI(), SetAt: new Date().toISOString() };
+    let res;
+    if (cur && cur.id) {
+      res = await graph('PATCH', base + '/' + cur.id + '/fields', fields);
+      if (res) dateOverrides.set(key, { ...cur, ...fields });
+    } else {
+      res = await graph('POST', base, { fields: { Title: number, ...fields } });
+      if (res) dateOverrides.set(key, { id: res.id, Title: number, ...fields });
+    }
+    if (!res) return;                                 // redirecting to sign in
+    setStatus('ok', 'SharePoint');
+    toast(which === 'Why' ? '\u2713 Saved' : v ? '\u2713 Date set' : '\u2713 Date cleared');
+  } catch (e) {
+    setStatus('error', 'Error');
+    toast(e.message, true);
+  } finally {
+    busy = false;
+    render();
+  }
+}
+
+/** Drop the override and go back to whatever D-Tools says. */
+async function pdClear(i) {
+  const j = jobRefs[i]; if (!j) return;
+  const key = numKey(j.p.ProjectNumber || j.p.Title || '');
+  const cur = dateOverrides.get(key);
+  if (!cur) return;
+
+  if (usingSample) { dateOverrides.delete(key); render(); return; }
+  if (busy) { toast('Still saving the last change — try again in a moment', true); return; }
+  busy = true;
+  setStatus('loading', 'Saving…');
+  try {
+    const lid = await listId(LIST.dates);
+    const res = await graph('DELETE', '/sites/' + siteId + '/lists/' + lid + '/items/' + cur.id);
+    // DELETE answers 204 with no body, so a null result here is success, not a redirect.
+    dateOverrides.delete(key);
+    setStatus('ok', 'SharePoint');
+    toast('\u2713 Back to the D-Tools dates');
+  } catch (e) {
+    setStatus('error', 'Error');
+    toast(e.message, true);
+  } finally {
+    busy = false;
+    render();
+  }
 }
 
 async function jobLine(i, n, on) {
