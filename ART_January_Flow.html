@@ -349,14 +349,14 @@ body>*{position:relative;z-index:1}
     <div class="stage-head">
       <div class="stage-no">6</div>
       <div class="stage-title">Bill</div>
-      <div class="stage-sys">art-billing &mdash; overnight</div>
+      <div class="stage-sys">art-billing &mdash; weekday mid-morning</div>
     </div>
     <div class="stage-body">
       <div class="step gate">
         <div class="chips"><span class="chip c-auto">Automatic</span></div>
-        <h4>Overnight run</h4>
-        <p>Scans become invoices; returns become credit memos. Invoiced mid-morning so a morning return nets out against yesterday's pull.</p>
-        <div class="note stop">Sandbox-proven, never run against the real company. Recommendation: manual January, live 1 February.</div>
+        <h4>Mid-morning run</h4>
+        <p>Scheduled weekdays. Scans become invoices; returns become credit memos. It bills every scan dated <i>before</i> today, so nothing goes out the same day it was scanned, a morning return nets off yesterday's pull, and a Saturday's scans bill on Monday.</p>
+        <div class="note stop">Sandbox-proven, never yet run against the real company. Two guards stand in front of it: <span style="font-family:var(--mono)">BILLING_FROM</span> must be a date or it refuses to run, and <span style="font-family:var(--mono)">BILLING_LIVE</span> must be <span style="font-family:var(--mono)">yes</span> or it only reports. Until both are set, the daily run says what it would do and posts nothing.</div>
       </div>
       <div class="arrow">&rarr;</div>
       <div class="step">
@@ -429,7 +429,7 @@ body>*{position:relative;z-index:1}
       <div class="pipe"><span class="sys s-v5">Pull Log v5</span><span class="to">&rarr;</span><span class="sys s-sp">SharePoint</span>
         <span class="d">Every scan appends a row to FulfillPulls with a ScanId. Quantities are derived, never overwritten.</span></div>
       <div class="pipe"><span class="sys s-sp">SharePoint</span><span class="to">&rarr;</span><span class="sys s-qbo">QuickBooks</span>
-        <span class="d">Overnight: scans post as invoices, returns as credit memos. Only the sync writes the Qbo&ast; columns.</span></div>
+        <span class="d">Weekday mid-morning: scans post as invoices, returns as credit memos. Only the sync writes the Qbo&ast; columns.</span></div>
       <div class="pipe"><span class="sys s-v5">Barcode</span><span class="to">&rarr;</span><span class="sys s-si">Model</span><span class="to">&rarr;</span><span class="sys s-qbo">QBO item</span>
         <span class="d">The item name in QuickBooks <i>is</i> the D-Tools model. The RepairQ SKU drops out of the chain entirely.</span></div>
       <div class="pipe"><span class="sys" style="background:rgba(100,107,132,.18);color:var(--text-mid)">RepairQ</span><span class="to">&times;</span>
