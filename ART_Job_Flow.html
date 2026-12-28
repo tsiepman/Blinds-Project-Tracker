@@ -1,0 +1,193 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ART — How a job flows</title>
+<style>
+  :root{
+    --sales:#1d4ed8; --sales-bg:#dbeafe;
+    --brian:#6d28d9; --brian-bg:#ede9fe;
+    --terry:#b45309; --terry-bg:#fef3c7;
+    --inst:#15803d;  --inst-bg:#dcfce7;
+    --auto:#475569;  --auto-bg:#e2e8f0;
+    --ink:#0f172a; --mid:#475569; --line:#cbd5e1; --bg:#f8fafc;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);
+       font:16px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif}
+  .wrap{max-width:1100px;margin:0 auto;padding:28px 20px 60px}
+
+  h1{font-size:30px;margin:0 0 4px;letter-spacing:-.02em}
+  .sub{color:var(--mid);font-size:15px;margin:0 0 22px}
+
+  /* who does what */
+  .key{display:flex;flex-wrap:wrap;gap:10px;margin-bottom:28px}
+  .chip{display:flex;align-items:center;gap:8px;padding:8px 14px;border-radius:999px;
+        font-weight:700;font-size:14px;border:2px solid}
+  .chip i{font-style:normal;font-size:18px}
+  .c-sales{color:var(--sales);background:var(--sales-bg);border-color:var(--sales)}
+  .c-brian{color:var(--brian);background:var(--brian-bg);border-color:var(--brian)}
+  .c-terry{color:var(--terry);background:var(--terry-bg);border-color:var(--terry)}
+  .c-inst {color:var(--inst); background:var(--inst-bg); border-color:var(--inst)}
+  .c-auto {color:var(--auto); background:var(--auto-bg); border-color:var(--auto)}
+
+  /* phases */
+  .phase{margin-bottom:26px}
+  .phase-head{display:flex;align-items:baseline;gap:12px;margin:0 0 12px}
+  .phase-head h2{font-size:13px;letter-spacing:.14em;text-transform:uppercase;margin:0;color:var(--mid)}
+  .phase-head .ln{flex:1;height:2px;background:var(--line)}
+
+  .steps{display:grid;gap:10px}
+  .step{display:grid;grid-template-columns:54px 56px 1fr;align-items:center;gap:14px;
+        background:#fff;border:2px solid var(--line);border-left-width:9px;border-radius:12px;
+        padding:14px 18px}
+  .step .n{font-size:21px;font-weight:800;text-align:center;opacity:.5}
+  .step .ic{font-size:30px;text-align:center;line-height:1}
+  .step .tx > b{display:block;font-size:12px;letter-spacing:.09em;text-transform:uppercase;margin-bottom:3px}
+  .step .tx span{font-size:17px;font-weight:600}
+  .step .tx em{display:block;font-style:normal;font-size:13.5px;color:var(--mid);margin-top:3px}
+
+  .s-sales{border-left-color:var(--sales)} .s-sales .n,.s-sales .tx > b{color:var(--sales)}
+  .s-brian{border-left-color:var(--brian)} .s-brian .n,.s-brian .tx > b{color:var(--brian)}
+  .s-terry{border-left-color:var(--terry)} .s-terry .n,.s-terry .tx > b{color:var(--terry)}
+  .s-inst {border-left-color:var(--inst)}  .s-inst  .n,.s-inst  .tx > b{color:var(--inst)}
+  .s-auto {border-left-color:var(--auto)}  .s-auto  .n,.s-auto  .tx > b{color:var(--auto)}
+
+  kbd{font:inherit;font-weight:800;background:#f1f5f9;border:1px solid var(--line);
+      border-radius:5px;padding:1px 6px}
+
+  /* rules */
+  .rules{margin-top:34px;background:#fff;border:3px solid var(--ink);border-radius:14px;padding:20px 24px}
+  .rules h3{margin:0 0 14px;font-size:17px;letter-spacing:.02em}
+  .rules ul{margin:0;padding-left:0;list-style:none;display:grid;gap:12px}
+  .rules li{display:grid;grid-template-columns:34px 1fr;gap:12px;align-items:start;font-size:16px}
+  .rules li i{font-style:normal;font-size:24px;line-height:1.1}
+
+  @media (max-width:640px){
+    .step{grid-template-columns:36px 42px 1fr;gap:10px;padding:12px 14px}
+    .step .ic{font-size:24px} .step .n{font-size:17px} .step .tx span{font-size:16px}
+    h1{font-size:24px}
+  }
+  @media print{
+    body{background:#fff} .wrap{max-width:none;padding:0}
+    .step,.rules{break-inside:avoid} .phase{break-inside:avoid}
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <h1>How a job flows</h1>
+  <p class="sub">From sold to invoiced. Find your colour — those are your steps.</p>
+
+  <div class="key">
+    <div class="chip c-sales"><i>🤝</i> Salesman</div>
+    <div class="chip c-brian"><i>🧾</i> Brian</div>
+    <div class="chip c-terry"><i>📦</i> Terry</div>
+    <div class="chip c-inst"><i>🔧</i> Installers</div>
+    <div class="chip c-auto"><i>⚙️</i> Happens by itself</div>
+  </div>
+
+  <div class="phase">
+    <div class="phase-head"><h2>Selling it</h2><div class="ln"></div></div>
+    <div class="steps">
+      <div class="step s-sales"><div class="n">1</div><div class="ic">🤝</div><div class="tx">
+        <b>Salesman</b><span>Job sold — switch it to <kbd>Approved</kbd> in D-Tools</span></div></div>
+      <div class="step s-sales"><div class="n">2</div><div class="ic">📋</div><div class="tx">
+        <b>Salesman</b><span>Add it to the <kbd>Billing Queue</kbd></span></div></div>
+    </div>
+  </div>
+
+  <div class="phase">
+    <div class="phase-head"><h2>Into QuickBooks</h2><div class="ln"></div></div>
+    <div class="steps">
+      <div class="step s-brian"><div class="n">3</div><div class="ic">🔍</div><div class="tx">
+        <b>Brian</b><span>Check the customer isn't already in there twice, and nothing is missing</span>
+        <em>A second customer record splits the job's history in two.</em></div></div>
+      <div class="step s-brian"><div class="n">4</div><div class="ic">➡️</div><div class="tx">
+        <b>Brian</b><span>Transfer the estimate from D-Tools into QuickBooks</span></div></div>
+      <div class="step s-brian"><div class="n">5</div><div class="ic">💰</div><div class="tx">
+        <b>Brian</b><span>Record the 10% signing money as a <b>deposit</b></span>
+        <em>A deposit, not an invoice.</em></div></div>
+      <div class="step s-brian"><div class="n">6</div><div class="ic">✅</div><div class="tx">
+        <b>Brian</b><span>Hit <kbd>Pushed to QB</kbd></span>
+        <em>Now the job appears in the Pull Log for everyone.</em></div></div>
+    </div>
+  </div>
+
+  <div class="phase">
+    <div class="phase-head"><h2>Ordering</h2><div class="ln"></div></div>
+    <div class="steps">
+      <div class="step s-terry"><div class="n">7</div><div class="ic">🛎️</div><div class="tx">
+        <b>Terry</b><span>Check the <kbd>Orders</kbd> page for what's short</span>
+        <em>Stock and what's already on order are both counted for you.</em></div></div>
+      <div class="step s-terry"><div class="n">8</div><div class="ic">📦</div><div class="tx">
+        <b>Terry</b><span>Raise the purchase order in D-Tools — it goes through to QuickBooks</span></div></div>
+      <div class="step s-brian"><div class="n">9</div><div class="ic">📥</div><div class="tx">
+        <b>Brian</b><span>When it arrives, enter the bill against that purchase order</span>
+        <em>This is what closes the order off. Until it's done, it still reads as on order.</em></div></div>
+    </div>
+  </div>
+
+  <div class="phase">
+    <div class="phase-head"><h2>The night before</h2><div class="ln"></div></div>
+    <div class="steps">
+      <div class="step s-terry"><div class="n">10</div><div class="ic">🖨️</div><div class="tx">
+        <b>Terry</b><span>Open the job in the Pull Log, hit <kbd>Print pick sheet</kbd></span>
+        <em>One sheet: the barcode at the top, the picking list underneath.</em></div></div>
+      <div class="step s-terry"><div class="n">11</div><div class="ic">🛒</div><div class="tx">
+        <b>Terry</b><span>Pick against the sheet, tick as you go, leave it on the cart</span></div></div>
+      <div class="step s-terry"><div class="n">12</div><div class="ic">🏷️</div><div class="tx">
+        <b>Terry</b><span>Hit <kbd>Mark staged</kbd></span></div></div>
+    </div>
+  </div>
+
+  <div class="phase">
+    <div class="phase-head"><h2>On the day</h2><div class="ln"></div></div>
+    <div class="steps">
+      <div class="step s-inst"><div class="n">13</div><div class="ic">📱</div><div class="tx">
+        <b>Installer</b><span>Open the Pull Log — check <b>your own name</b> is in the corner</span>
+        <em>Everything you scan is recorded against that name.</em></div></div>
+      <div class="step s-inst"><div class="n">14</div><div class="ic">🔦</div><div class="tx">
+        <b>Installer</b><span>Scan the barcode at the top of the pick sheet</span>
+        <em>That opens the job. No hunting through a list.</em></div></div>
+      <div class="step s-inst"><div class="n">15</div><div class="ic">🔢</div><div class="tx">
+        <b>Installer</b><span>Scan every item as you load it</span>
+        <em>More than one? Type the number, then scan. No barcode? Tap it on the picking list.</em></div></div>
+      <div class="step s-inst"><div class="n">16</div><div class="ic">🧵</div><div class="tx">
+        <b>Installer</b><span>Leaving the job — scan each wire box and type the feet left</span></div></div>
+      <div class="step s-inst"><div class="n">17</div><div class="ic">🔙</div><div class="tx">
+        <b>Installer</b><span>Back at the shop — scan whatever you're putting back</span>
+        <em>Then pick <kbd>Shelf</kbd> or <kbd>My van</kbd>.</em></div></div>
+    </div>
+  </div>
+
+  <div class="phase">
+    <div class="phase-head"><h2>Billing</h2><div class="ln"></div></div>
+    <div class="steps">
+      <div class="step s-auto"><div class="n">18</div><div class="ic">⚙️</div><div class="tx">
+        <b>Happens by itself</b><span>Overnight, the day's scans become invoices and returns become credits</span>
+        <em>Mid-morning, so anything brought back first thing cancels out.</em></div></div>
+      <div class="step s-brian"><div class="n">19</div><div class="ic">📄</div><div class="tx">
+        <b>Brian</b><span>Progress invoices — 25% at rough-in, 60% at install, 5% holdback</span></div></div>
+    </div>
+  </div>
+
+  <div class="rules">
+    <h3>Four things that matter more than the rest</h3>
+    <ul>
+      <li><i>📱</i><div><b>Only scan on your own phone, signed in as you.</b>
+        Someone else's phone puts the job on their name — and may let you press buttons you shouldn't.</div></li>
+      <li><i>➕</i><div><b>Not on the list? Scan it anyway.</b>
+        It gets held as an extra at no price until someone checks it. Nothing gets billed by accident.</div></li>
+      <li><i>❓</i><div><b>Not recognised? Scan it anyway.</b>
+        It goes to <kbd>Loose ends</kbd> to be sorted out. Far better than nothing being recorded.</div></li>
+      <li><i>🚫</i><div><b>If the job won't open, stop — don't scan.</b>
+        Tell Terry. Scanning against the wrong job is much harder to unpick than a five minute wait.</div></li>
+    </ul>
+  </div>
+
+</div>
+</body>
+</html>
