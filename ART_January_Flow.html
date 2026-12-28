@@ -164,13 +164,12 @@ body>*{position:relative;z-index:1}
   </p>
 
   <div class="gates">
-    <h3>Four things still in the way</h3>
+    <h3>Three things still in the way</h3>
     <p class="lede">Everything else below is built and proven. These are not.</p>
     <ul>
-      <li><b>Posting has never run against the real company.</b> Proven on the sandbox 1 Dec; needs <span style="font-family:var(--mono)">QBO_ENV=production</span> and <span style="font-family:var(--mono)">BILLING_LIVE=yes</span>. <span class="who">Trevor &middot; decide before the sessions</span></li>
-      <li><b>Inventory type on the 431 items.</b> Probably wrong, and it also gates the ~450 products still missing from QuickBooks. <span class="who">Kevin &middot; chase Mon 28</span></li>
-      <li><b>Receipts or bills</b> for receiving against a PO. One-way switch in SI. <span class="who">Kevin &middot; blocks the first receipt</span></li>
-      <li><b>Progress schedule adds to 105%</b> &mdash; 10 / 25 / 65 / 5. One number is wrong. <span class="who">Kevin &middot; blocks the first progress invoice</span></li>
+      <li><b>Not one real job is in the Pull Log.</b> <span style="font-family:var(--mono)">FulfillJobs</span> held five rows on 28 Dec and every one was a sandbox test. Until the estimates are transferred, nobody can pick a job or scan against it &mdash; and the pick sheet cannot print either. <b>44 jobs are Installing.</b> <span class="who">Brian &middot; before Fri 2 Jan</span></li>
+      <li><b>Posting has never run against the real company.</b> The connection was made 28 Dec and reads the live books. Still needs <span style="font-family:var(--mono)">BILLING_FROM</span>, one dry run, then <span style="font-family:var(--mono)">BILLING_LIVE=yes</span>. <span class="who">Trevor &middot; before the first invoice</span></li>
+      <li><b>Receipts or bills</b> for receiving against a PO. One-way switch in SI, and nothing closes a purchase order until it is settled. <span class="who">Kevin &middot; blocks the first receipt</span></li>
     </ul>
   </div>
 
@@ -235,7 +234,7 @@ body>*{position:relative;z-index:1}
         <div class="chips"><span class="chip c-brian">Brian</span><span class="chip sys">SI</span></div>
         <h4>Missing items?</h4>
         <p>Salesman cancels and sends Brian the project number. <b>Brian alone creates items</b> &mdash; then the transfer re-runs.</p>
-        <div class="note stop">~450 of 904 qualifying products are still not in QuickBooks. Batch them before January or this stalls every transfer.</div>
+        <div class="note warn">The backlog is <b>32</b>, not 450 &mdash; the SI build on 24 Dec created 829 items. Do not create the rest blindly: several are renames of items already there, and <b>item type cannot be changed once set</b>.</div>
       </div>
       <div class="arrow">&rarr;</div>
       <div class="step">
@@ -256,16 +255,17 @@ body>*{position:relative;z-index:1}
     </div>
     <div class="stage-body">
       <div class="step">
-        <div class="chips"><span class="chip c-terry">Terry</span><span class="chip sys">QBO</span></div>
+        <div class="chips"><span class="chip c-terry">Terry</span><span class="chip sys">SI</span></div>
         <h4>Raise the PO</h4>
-        <p>In QuickBooks from 1 January. Suppliers come from Brian's Tyler pull &mdash; <b>plus Provo</b>. No account numbers.</p>
+        <p>In <b>D-Tools</b>, which transfers it to QuickBooks. The job, vendor and quantity are already on the line. Suppliers come from Brian's Tyler pull &mdash; <b>plus Provo</b>. No account numbers.</p>
+        <div class="note warn">Every line must already be linked to a QuickBooks item or the PO will not transfer at all. A project transfer creates missing items by itself; a purchase order does not.</div>
       </div>
       <div class="arrow">&rarr;</div>
       <div class="step gate">
         <div class="chips"><span class="chip c-terry">Terry</span><span class="chip sys">QBO</span></div>
         <h4>Receive against it</h4>
-        <p>Item receipt or bill &mdash; not yet decided.</p>
-        <div class="note stop">One-way switch in SI. Decide before the first receipt, not after. Click-by-click steps wait on the answer.</div>
+        <p>Item receipt or bill &mdash; not yet decided. SI cannot push receipts to QuickBooks Online, so this is entered in QuickBooks by hand.</p>
+        <div class="note stop">One-way switch in SI. Decide before the first receipt, not after. Until a PO is closed this way, the Orders page keeps counting it as on order even after the product has landed.</div>
       </div>
       <div class="arrow">&rarr;</div>
       <div class="step">
@@ -285,9 +285,10 @@ body>*{position:relative;z-index:1}
     </div>
     <div class="stage-body">
       <div class="step">
-        <div class="chips"><span class="chip c-brian">Brian</span><span class="chip sys">v5</span></div>
-        <h4>Pre-pull the kit</h4>
-        <p>Scan each item as you pick it: <b>Taking out</b>, <b>Against this job</b>. Same rules as the crew.</p>
+        <div class="chips"><span class="chip c-terry">Terry</span><span class="chip sys">v5</span></div>
+        <h4>Print the pick sheet</h4>
+        <p><b>The night before.</b> Open the job in v5 and hit <b>Print pick sheet</b> &mdash; one page with a scannable job barcode at the top and the picking list underneath. Pick against it, tick as you go, leave it on the cart, then hit <b>Mark staged</b>.</p>
+        <div class="note">Staging does not scan anything. Stock leaves when the installer scans it out, not when it is put on the cart. Riley takes this over.</div>
       </div>
       <div class="arrow">&rarr;</div>
       <div class="step">
@@ -316,8 +317,8 @@ body>*{position:relative;z-index:1}
       <div class="step">
         <div class="chips"><span class="chip c-inst">Installers</span><span class="chip sys">v5</span></div>
         <h4>Pull at the shelf</h4>
-        <p>Pick the job, check the pull type, scan. Not in the van, not from memory at the end of the day.</p>
-        <div class="note warn">Job, type, direction and quantity all carry over from the last scan. Look at the top of the screen first.</div>
+        <p>Scan the barcode at the top of the pick sheet to open the job, then scan each item as you load it. Not in the van, not from memory at the end of the day.</p>
+        <div class="note ok">Quantity, RMA and warranty reset after every scan, and everything resets when a job is opened &mdash; nothing carries over any more. Scan into the Qty box by mistake and it refuses rather than recording thousands.</div>
       </div>
       <div class="arrow">&rarr;</div>
       <div class="step">
@@ -380,18 +381,18 @@ body>*{position:relative;z-index:1}
   </section>
 
   <!-- 7 ───────────────────────────────────────────────── -->
-  <section class="stage" data-gate="1">
+  <section class="stage" data-gate="0">
     <div class="stage-head">
       <div class="stage-no">7</div>
       <div class="stage-title">Collect</div>
       <div class="stage-sys">QuickBooks &mdash; by hand, on purpose</div>
     </div>
     <div class="stage-body">
-      <div class="step gate">
+      <div class="step">
         <div class="chips"><span class="chip c-brian">Brian</span><span class="chip sys">QBO</span></div>
         <h4>Progress invoices</h4>
-        <p>Out of Word into QuickBooks. Stages are cumulative &mdash; 10 / 35 / 95 / 100, less what was already invoiced.</p>
-        <div class="note stop">The schedule on the table adds to 105%. Don't issue one until Kevin rules.</div>
+        <p>10% at signing, 25% rough-in, 60% at install, 5% holdback. Out of Word into QuickBooks.</p>
+        <div class="note ok">Cumulative in QuickBooks &mdash; 10 / 35 / 95 / 100, less whatever was already invoiced.</div>
       </div>
       <div class="arrow">&rarr;</div>
       <div class="step">
