@@ -2945,6 +2945,7 @@ function renderBilling() {
     const tags = [];
     if (v.flagged.length) tags.push('<span class="tag t-short">Needs a look</span>');
     if (v.oneday) tags.push('<span class="tag t-open">One-day</span>');
+    else if (v.st.stages.complete) tags.push('<span class="tag t-done">Finished</span>');
     if (v.waiting.length) tags.push('<span class="tag t-picked">Bills next morning</span>');
     if (v.mine.length && !v.open.length && !v.wireWaits) tags.push('<span class="tag t-done">Labour all billed</span>');
     const isOpen = v.job.key === billOpen;
@@ -3008,7 +3009,92 @@ function billDetail(v) {
       : (L('prewire').length || v.wire.length ? billStage(v, 'prewire', L('prewire'), 'Pre-wire') : '') + (L('finish').length ? billStage(v, 'finish', L('finish'), 'Finish') : '')) +
     (other.length ? '<div style="border:1px solid var(--border);border-radius:var(--radius);padding:12px"><div style="font-weight:700">Other lines</div>' +
       '<div style="font-size:12px;color:var(--text3);margin-bottom:2px">' + (v.oneday ? 'Bill with Job complete.' : 'Tick a line when it should be billed.') + '</div>' + other.map(c => billLine(v, c, true)).join('') + '</div>' : '') +
-    (!v.mine.length ? '<div class="empty">No labour or other charges found on this estimate yet.</div>' : '');
+    (!v.mine.length ? '<div class="empty">No labour or other charges found on this estimate yet.</div>' : '') +
+    billDone(v);
+}
+
+/* Marking a progress job finished.
+
+   One-day jobs already have Job complete, but it means something else there: it is the
+   trigger that releases the whole job onto one invoice. A progress job has been billing
+   all along, so finishing it must bill nothing, cancel nothing and change no invoice.
+
+   It is deliberately NOT wired into posting.mjs. In the billing code `complete` also sets
+   the invoice date, buckets credits by month, and sets `send` on the invoice -- so a
+   progress job reading as complete would date-shift its invoices and flag them to go out
+   to the customer. That is the one guarantee worth most in the whole system. The mark is
+   written and the billing run ignores it, exactly as it does today.
+
+   What it is for: it closes the picking list, it is the trigger for releasing holdback,
+   and the dialog is the one moment someone looks at what the job was quoted versus what
+   actually went out. */
+function billDone(v) {
+  if (v.oneday) return '';
+  const on = v.st.stages.complete;
+  const foot = on
+    ? '<span class="tag t-done">Finished</span> <span style="font-size:12px;color:var(--text3)">' + billWhen(on) + '</span>' +
+      '<span class="spacer"></span><button class="btn btn-ghost btn-sm" onclick="doneUndo()">Undo</button>'
+    : '<button class="btn" onclick="doneAsk()">Job finished</button>';
+  return '<div style="border:1px solid var(--border);border-radius:var(--radius);padding:12px;margin-top:10px">' +
+    '<div style="font-weight:700;margin-bottom:4px">Finished</div>' +
+    '<div style="font-size:12.5px;color:var(--text3);margin-bottom:8px">Mark it finished when nothing more goes out to this job. ' +
+    'This bills nothing and changes no invoice &mdash; it closes the picking list and is what says the holdback can be released.</div>' +
+    '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">' + foot + '</div></div>';
+}
+
+/* What is still outstanding on a job, read fresh and WITHOUT opening it. openJob() would
+   switch activeJob, and then everything scanned afterwards would file against this job --
+   so this deliberately reuses the loaders and the arithmetic but touches no global. */
+async function jobOutstanding(key) {
+  const [lines, pulls] = await Promise.all([linesFor(key), pullsFor(key)]);
+  const rows = mergeRows(pulls, r => r.jobKey === key), left = remaining(rows), grouped = groupLines(lines);
+  for (const l of grouped) {
+    l.pulled = Math.max(0, rows.reduce((n, p) => n +
+      ((p.type === 'job' || p.type === 'extra' || p.type === 'wire') && sameModel(p.model, l.model) ? (left.get(p.id) || 0) : 0), 0));
+  }
+  return {
+    // Quoted and never taken out. Usually a room the customer dropped -- and a change
+    // order nobody raised, which is invisible everywhere else once the job goes quiet.
+    short: grouped.filter(l => l.quoted - l.pulled > 1e-6).map(l => ({ ...l, over: l.quoted - l.pulled })),
+    // Went out but was never on the estimate, still at $0, so it has never billed.
+    extras: rows.filter(p => p.type === 'extra' && (left.get(p.id) || 0) > 1e-6 && !p.fields.Reviewed)
+      .map(p => ({ name: p.name || p.model || p.barcode, qty: left.get(p.id) || 0 })),
+  };
+}
+
+async function doneAsk() {
+  const v = await billOpenView();
+  if (!v) return;
+  let out;
+  setStatus('loading', 'Checking the job\u2026');
+  try { out = await jobOutstanding(v.job.key); }
+  catch (e) { setStatus('error', 'Error'); toast('Could not read the job: ' + e.message, true); return; }
+  setStatus('connected', 'SharePoint');
+  const row = (a, b) => '<div class="jobline"><div class="jobline-main jobline-model">' + esc(a) + '</div><div class="jobline-qty">' + esc(b) + '</div></div>';
+  billPending = { kind: 'done', stage: 'complete', job: v.job, others: [] };
+  document.getElementById('bcTitle').textContent = v.job.number + ': finished?';
+  document.getElementById('bcText').innerHTML =
+    '<div style="margin-bottom:10px">Nothing is billed or cancelled by this. It closes the picking list and starts the holdback.</div>' +
+    (out.short.length
+      ? '<div style="margin:12px 0 4px"><b>Quoted but never taken out.</b> If the customer dropped it, it needs a change order:</div>' +
+        out.short.map(l => row(l.name || l.model, Math.round(l.over * 1000) / 1000 + ' short')).join('')
+      : '') +
+    (out.extras.length
+      ? '<div style="margin:12px 0 4px"><b>Went out but was never quoted.</b> Still at $0, so none of it has billed:</div>' +
+        out.extras.map(e => row(e.name, Math.round(e.qty * 1000) / 1000)).join('')
+      : '') +
+    (!out.short.length && !out.extras.length
+      ? '<div style="margin-top:10px">Everything quoted went out and nothing unquoted did. Clean finish.</div>'
+      : '<div style="margin-top:12px;font-size:12.5px;color:var(--text3)">You can still mark it finished &mdash; this is a list to deal with, not a block.</div>');
+  document.getElementById('modalBill').classList.add('show');
+}
+
+/* Undo is always allowed. Unlike a billing stage there is nothing to take back: no
+   invoice was cut, so nothing needs a credit memo. */
+async function doneUndo() {
+  const v = await billOpenView();
+  if (!v) return;
+  await billWrite([{ job: v.job.key, what: 'stage', target: 'complete', value: 'off' }], 'Reopened');
 }
 
 /* Every click is written straight to SharePoint, and the screen changes only once it is there. */
@@ -3072,6 +3158,8 @@ function billClose() { billPending = null; document.getElementById('modalBill').
 async function billConfirm() {
   const p = billPending;
   if (!p) return;
+  // Finishing a progress job writes the mark and nothing else -- no line ticks, no billing.
+  if (p.kind === 'done') { billClose(); await billWrite([{ job: p.job.key, what: 'stage', target: 'complete', value: 'on' }], 'Job finished'); return; }
   const st = billState(p.job.key), marks = [];
   document.querySelectorAll('.bc-other').forEach(x => {
     const c = p.others[Number(x.dataset.i)], on = !!st.lines[c.key];
