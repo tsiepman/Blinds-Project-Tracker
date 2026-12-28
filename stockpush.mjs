@@ -1,12 +1,20 @@
-// RepairQ stock -> the D-Tools catalog, so a salesman speccing a job sees what is held.
+// Stock -> the D-Tools catalog, so a salesman speccing a job sees what is held.
 //
-//   Brian loads the RQ report on the Orders page
-//     -> the page writes ARTStock/rq-stock.json to the ART43 document library
+//   stocksnap.mjs (in the art-billing repository) reads quantities from QuickBooks
+//     -> writes ARTStock/rq-stock.json to the ART43 document library
 //     -> this reads it, matches each product to the catalog, and publishes
 //        CustomField6 (Stock), CustomField7 (Committed), CustomField8 (On order).
 //
-// RepairQ stays the master. This is a once-a-day copy for people quoting work, not a
-// live availability check, and nothing here reads back into the order figures.
+// The file keeps its old name because the Orders page reads it too. Until 1 January 2027 it
+// came from a RepairQ report Brian loaded by hand; RepairQ is off from that date and
+// QuickBooks is the stock record.
+//
+// QuickBooks is the master. This is a once-a-day copy for people quoting work, not a live
+// availability check, and nothing here reads back into the order figures.
+//
+// Committed is absent from a QuickBooks snapshot -- there is no equivalent. The code below
+// leaves CustomField7 alone when the column is missing, so it keeps whatever RepairQ last
+// put there rather than being overwritten with a zero.
 //
 // Two things make this careful rather than simple:
 //
@@ -68,13 +76,17 @@ export async function pushStock(si, graph, getVendorMap, { dryRun = false } = {}
   // then part number -- the same two keys the Orders page uses, so what a salesman sees in
   // SI and what the Orders page nets against can never disagree about which product it is.
   const cat = await getVendorMap();
-  const byRq = new Map(), byPart = new Map();
+  const byRq = new Map(), byPart = new Map(), byModel = new Map();
   for (const v of cat.values()) {
     if (v.rq) byRq.set(norm(v.rq), v);               // already blanked when shared
     if (v.part) {
       const k = norm(v.part);
       // A part number on two products identifies neither, same rule as the RQ SKU.
       byPart.set(k, byPart.has(k) ? null : v);
+    }
+    if (v.model) {
+      const k = norm(v.model);
+      byModel.set(k, byModel.has(k) ? null : v);
     }
   }
 
@@ -97,7 +109,7 @@ export async function pushStock(si, graph, getVendorMap, { dryRun = false } = {}
   const send = [];
   let matched = 0, unmatched = 0, unchanged = 0;
   for (const r of rows) {
-    const v = byRq.get(norm(r.sku)) || byPart.get(norm(r.mfr)) || null;
+    const v = byRq.get(norm(r.sku)) || byPart.get(norm(r.mfr)) || byModel.get(norm(r.model)) || null;
     if (!v || !v.full) { unmatched++; continue; }
     matched++;
     const p = v.full;
@@ -132,7 +144,7 @@ export async function pushStock(si, graph, getVendorMap, { dryRun = false } = {}
     try {
       const reply = await si.publishCatalog({
         Name: file.catalogName || 'RepairQ Stock',
-        Description: `Stock, committed and on order from RepairQ, as of ${String(file.asOf || '').slice(0, 10)}`,
+        Description: `Stock and on order from ${file.source || 'RepairQ'}, as of ${String(file.asOf || '').slice(0, 10)}`,
         IsMetric: false,
         TotalProductsCount: part.length,
         Products: part,
