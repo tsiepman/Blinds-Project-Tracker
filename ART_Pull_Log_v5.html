@@ -246,6 +246,7 @@
         <span id="scanJobStatus"></span>
         <button class="btn btn-ghost btn-sm" onclick="printJobLabel()" id="btnLabel">Print pick sheet</button>
         <button class="btn btn-ghost btn-sm" onclick="markPicked()" id="btnPicked">Mark staged</button>
+        <button class="btn btn-ghost btn-sm" onclick="openChangeOrder()" id="btnCO">Change order</button>
         <button class="btn btn-ghost btn-sm" onclick="endNoQuote()" id="btnEndNoq">Finish</button>
       </div>
       <div id="dirBar" style="display:flex;gap:8px;margin-bottom:12px">
@@ -1254,6 +1255,7 @@ function renderScan() {
   }
   // A no-quote job has no estimate number, so there is nothing to put on a label.
   document.getElementById('btnLabel').style.display = activeJob ? '' : 'none';
+  document.getElementById('btnCO').style.display = '';
   document.getElementById('btnAddLines').style.display = activeJob ? '' : 'none';
   document.getElementById('btnEndNoq').style.display = activeJob ? 'none' : '';
 
@@ -1609,6 +1611,21 @@ function pickDone(i) {
   pendingPick = null;
   document.getElementById('modalPick').classList.remove('show');
   if (!p.model || looksLikeBarcode(p.model)) promptUnknown(p.barcode, qty, type, p); else recordPull(p, qty, type);
+}
+
+/* Hand off to the Change Order Tracker with the job and the installer already filled in.
+   Deliberately not a prompt after every return: most returns are product that simply was
+   not used and will go out again, and prompting on those would teach everyone to dismiss
+   it. The order is scan first, then raise the change order -- so this sits next to the
+   other job actions, available once the return is recorded, and nags nobody.
+
+   Opens in a new tab so a half-finished scan session is never navigated away from. The
+   estimate number is the join between every system, so that is what travels. */
+function openChangeOrder() {
+  const job = activeJob ? activeJob.number : (noQuoteLabel || '');
+  if (!job) { toast('Open a job first', true); return; }
+  const q = new URLSearchParams({ job: job, installer: activeInstaller || '' });
+  window.open('ART_Change_Order_Tracker.html?' + q.toString(), '_blank', 'noopener');
 }
 
 /* ---------- job labels ----------

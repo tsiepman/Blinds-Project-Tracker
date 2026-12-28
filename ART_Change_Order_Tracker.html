@@ -66,6 +66,13 @@
   .scan-section.back { background: var(--red-bg); border-color: var(--red-bd); }
   .scan-section.in { background: var(--green-bg); border-color: var(--green-bd); }
   .scan-section h3 { font-size: 14px; font-weight: 700; margin-bottom: 10px; display: flex; align-items: center; gap: 8px; }
+  .scan-section .sec-sub { font-size: 12px; font-weight: 400; margin: -6px 0 12px; opacity: .85; }
+  .co-gate { background: var(--card); border: 2px solid var(--border2); border-left: 7px solid #e8a33d;
+             border-radius: 12px; padding: 14px 18px; margin-bottom: 16px; }
+  .co-gate b { font-size: 15px; }
+  .co-gate p { font-size: 13.5px; margin: 6px 0 8px; }
+  .co-gate ul { margin: 0; padding-left: 20px; font-size: 13.5px; line-height: 1.55; }
+  .co-gate li + li { margin-top: 6px; }
   .scan-section.back h3 { color: var(--red); }
   .scan-section.in h3 { color: var(--green); }
   .scan-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: flex-end; }
@@ -219,6 +226,18 @@
 
     <!-- NEW CO VIEW -->
     <div id="view-new" class="view active">
+      <div class="co-gate">
+        <b>Is this really a change order?</b>
+        <p>Ask one question: <b>will it still need to go out to this job later?</b></p>
+        <ul>
+          <li><b>Yes</b> &mdash; it just wasn't used today. <b>Don't raise a change order.</b>
+              Scan it back in the Pull Log and it comes off the invoice on its own, while the
+              quote stays as it is so it shows up on the next pick sheet.</li>
+          <li><b>No</b> &mdash; the job isn't having it at all, or it's being swapped, or
+              something went in that was never quoted. <b>That's a change order.</b>
+              Scan it back first, then fill this in.</li>
+        </ul>
+      </div>
       <div class="card">
         <h2>Change Order Details</h2>
         <div class="grid grid-3">
@@ -231,7 +250,8 @@
 
       <!-- COMING BACK -->
       <div class="scan-section back">
-        <h3>⬅ Product Coming Back</h3>
+        <h3>⬅ Taken off the job</h3>
+        <div class="sec-sub">Not coming back later &mdash; the customer isn't having it. Scan it back in the Pull Log as well; that is what credits the invoice.</div>
         <div class="scan-row">
           <div class="f-bc">
             <label>Barcode (Scan or Type)</label>
@@ -256,12 +276,13 @@
           <div class="ar-btn"><label>&nbsp;</label><button class="btn btn-red" onclick="addLabour('back')">Add Labour</button></div>
         </div>
         <div id="tbody-back" class="line-list"></div>
-        <div class="empty" id="empty-back">No items yet — scan the product coming back.</div>
+        <div class="empty" id="empty-back">No items yet — scan what is being taken off the job.</div>
       </div>
 
       <!-- GOING IN -->
       <div class="scan-section in">
-        <h3>➡ Product Going In Instead</h3>
+        <h3>➡ Added to the job</h3>
+        <div class="sec-sub">Going in that was never quoted, or replacing what came off. Scan it out in the Pull Log as well.</div>
         <div class="scan-row">
           <div class="f-bc">
             <label>Barcode (Scan or Type)</label>
@@ -286,7 +307,7 @@
           <div class="ar-btn"><label>&nbsp;</label><button class="btn btn-green" onclick="addLabour('in')">Add Labour</button></div>
         </div>
         <div id="tbody-in" class="line-list"></div>
-        <div class="empty" id="empty-in">No items yet — scan the replacement product (leave empty if nothing is going in).</div>
+        <div class="empty" id="empty-in">No items yet — scan what is being added (leave empty if nothing is going in).</div>
       </div>
 
       <div class="net-bar">
@@ -373,7 +394,10 @@ const CLIENT_ID = '7b0d92bf-6e34-497e-9938-7860ba268631';
 const SITE_HOSTNAME = 'advanceelectronics.sharepoint.com';
 const SITE_PATH = '/sites/ART43';
 const SCOPES = ['https://graph.microsoft.com/Sites.ReadWrite.All', 'https://graph.microsoft.com/Mail.Send'];
-const INSTALLERS = ['Kevin', 'Adrian', 'Colin', 'Chris', 'Barry', 'Andrew', 'Darwin', 'Yoan'];
+// Kept identical to the Pull Log's list, so the "Change order" button there can
+// prefill this one. v5 distinguishes the two Chrises; this list used to have a single
+// 'Chris', which made older change orders ambiguous. Old rows keep whatever they stored.
+const INSTALLERS = ['Kevin', 'Adrian', 'Colin', 'Chris M', 'Chris T', 'Barry', 'Andrew', 'Darwin', 'Yoan', 'Trevor', 'Lyall'];
 const SALESMEN = ['Bruno', 'Lyall', 'Trevor'];
 const SALESMEN_EMAIL = { 'Bruno': 'bdeleau@advance.mb.ca', 'Lyall': 'lkrahn@advance.mb.ca', 'Trevor': 'tsiepman@advance.mb.ca' };
 const TERRY_EMAIL = 'tyoung@advance.mb.ca';   // CC'd on every change order
@@ -558,6 +582,22 @@ function buildDropdowns() {
   INSTALLERS.forEach(n => { const o = document.createElement('option'); o.value = n; o.textContent = n; inst.appendChild(o); });
   const sm = document.getElementById('co-salesman');
   SALESMEN.forEach(n => { const o = document.createElement('option'); o.value = n; o.textContent = n; sm.appendChild(o); });
+  prefillFromLink();
+}
+
+/* Arriving from the Pull Log's "Change order" button, which already knows the job and who
+   is signed in. Only fills what is empty, so a reload never wipes typing, and an installer
+   name that is not on the list is ignored rather than silently dropped on save. */
+function prefillFromLink() {
+  const q = new URLSearchParams(location.search);
+  const job = (q.get('job') || '').trim();
+  if (job) { const f = document.getElementById('co-job'); if (!f.value) f.value = job; }
+  const who = (q.get('installer') || '').trim();
+  if (who) {
+    const match = INSTALLERS.find(n => n.toLowerCase() === who.toLowerCase());
+    const f = document.getElementById('co-installer');
+    if (match && !f.value) f.value = match;
+  }
 }
 
 function showView(v) {
