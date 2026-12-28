@@ -3053,6 +3053,10 @@ async function jobOutstanding(key) {
       ((p.type === 'job' || p.type === 'extra' || p.type === 'wire') && sameModel(p.model, l.model) ? (left.get(p.id) || 0) : 0), 0));
   }
   return {
+    // No estimate lines at all is NOT a clean finish -- it means nothing was ever
+    // transferred for this job, and "everything quoted went out" would be a false
+    // all-clear at the one moment somebody is relying on it.
+    nolines: !lines.length,
     // Quoted and never taken out. Usually a room the customer dropped -- and a change
     // order nobody raised, which is invisible everywhere else once the job goes quiet.
     short: grouped.filter(l => l.quoted - l.pulled > 1e-6).map(l => ({ ...l, over: l.quoted - l.pulled })),
@@ -3083,7 +3087,11 @@ async function doneAsk() {
       ? '<div style="margin:12px 0 4px"><b>Went out but was never quoted.</b> Still at $0, so none of it has billed:</div>' +
         out.extras.map(e => row(e.name, Math.round(e.qty * 1000) / 1000)).join('')
       : '') +
-    (!out.short.length && !out.extras.length
+    (out.nolines
+      ? '<div style="margin-top:10px;font-weight:700">This job has no estimate lines at all.</div>' +
+        '<div style="margin-top:4px;font-size:12.5px;color:var(--text3)">Nothing was ever transferred for it, so there is nothing to check against. ' +
+        'Worth finding out why before you call it finished.</div>'
+      : !out.short.length && !out.extras.length
       ? '<div style="margin-top:10px">Everything quoted went out and nothing unquoted did. Clean finish.</div>'
       : '<div style="margin-top:12px;font-size:12.5px;color:var(--text3)">You can still mark it finished &mdash; this is a list to deal with, not a block.</div>');
   document.getElementById('modalBill').classList.add('show');
