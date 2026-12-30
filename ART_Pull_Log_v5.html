@@ -244,8 +244,7 @@
         </div>
         <span class="spacer"></span>
         <span id="scanJobStatus"></span>
-        <button class="btn btn-ghost btn-sm" onclick="printJobLabel()" id="btnLabel">Print pick sheet</button>
-        <button class="btn btn-ghost btn-sm" onclick="markPicked()" id="btnPicked">Mark staged</button>
+        <button class="btn btn-ghost btn-sm" onclick="openStage()" id="btnStage">Stage for a visit</button>
         <button class="btn btn-ghost btn-sm" onclick="openChangeOrder()" id="btnCO">Change order</button>
         <button class="btn btn-ghost btn-sm" onclick="endNoQuote()" id="btnEndNoq">Finish</button>
       </div>
@@ -285,8 +284,13 @@
       <div id="scanResult" aria-live="polite"></div>
     </div>
 
+    <div class="panel" id="cartPanel" style="display:none;border-color:var(--yellow)">
+      <div class="panel-head"><span class="panel-title">On the cart</span><span class="spacer"></span><span id="cartSummary" style="font-size:12px;color:var(--text3)"></span></div>
+      <div id="cartList"></div>
+    </div>
+
     <div class="panel">
-      <div class="panel-head"><span class="panel-title">Picking list</span><span class="spacer"></span><span id="pickSummary" style="font-size:12px;color:var(--text3)"></span><button class="btn btn-ghost btn-sm" onclick="openAddLines()" id="btnAddLines">Add lines</button></div>
+      <div class="panel-head"><span class="panel-title" id="linesTitle">Picking list</span><span class="spacer"></span><span id="pickSummary" style="font-size:12px;color:var(--text3)"></span><button class="btn btn-ghost btn-sm" onclick="openAddLines()" id="btnAddLines">Add lines</button></div>
       <div id="linesList"></div>
     </div>
 
@@ -480,6 +484,22 @@
   </div>
 </div></div>
 
+<!-- STAGE FOR A VISIT MODAL -->
+<div id="modalStage" class="modal-bg"><div class="modal" style="max-width:640px;max-height:92vh;display:flex;flex-direction:column">
+  <h3>Stage for a visit</h3>
+  <p id="stText" style="margin-bottom:10px"></p>
+  <div style="display:flex;gap:8px;align-items:center;margin-bottom:6px">
+    <input id="stFind" placeholder="Find a product, or scan it to tick it" autocomplete="off" style="flex:1">
+    <span id="stCount" style="font-size:12.5px;color:var(--text2);white-space:nowrap"></span>
+  </div>
+  <div id="stList" style="overflow:auto;flex:1;min-height:120px"></div>
+  <div class="row" style="margin-top:14px">
+    <button class="btn btn-ghost" onclick="closeStage()">Close</button>
+    <button class="btn btn-ghost" onclick="printStage()">Print pick sheet</button>
+    <button class="btn" onclick="saveStage()" id="btnStSave">Mark staged</button>
+  </div>
+</div></div>
+
 <!-- PHONE CAMERA SCANNER -->
 <div id="cam-modal" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.9);z-index:95;flex-direction:column;align-items:center;justify-content:center;padding:16px">
   <div id="cam-reader" style="width:100%;max-width:460px"></div>
@@ -535,7 +555,7 @@ const LIST = { jobs: 'FulfillJobs', lines: 'FulfillLines', pulls: 'FulfillPulls'
                // Read-only. The Change Order Tracker owns this list and keeps working
                // exactly as it does today; v5 only reconciles against it.
                co: 'ChangeOrderLog' };
-const INSTALLERS = ['Kevin', 'Adrian', 'Colin', 'Chris M', 'Chris T', 'Barry', 'Andrew', 'Darwin', 'Yoan', 'Trevor', 'Lyall'];
+const INSTALLERS = ['Kevin', 'Adrian', 'Colin', 'Chris M', 'Chris T', 'Barry', 'Andrew', 'Darwin', 'Yoan', 'Trevor', 'Lyall', 'Terry', 'Brian', 'Riley'];
 
 let msalInstance = null, siteId = null, listIds = {};
 let productRows = [];   // every ProductLookup row as it is, before barcodes collapse into `products`
@@ -1074,7 +1094,7 @@ async function loadJobs(refresh) {
   const items = await getItems(LIST.jobs);
   jobs = items.map(i => {
     const f = i.fields || {};
-    return { spId: i.id, title: f.Title || '', number: f.EstimateNumber || '', customer: f.CustomerName || '', status: f.JobStatus || 'open', estimateId: f.EstimateId || '' };
+    return { spId: i.id, title: f.Title || '', number: f.EstimateNumber || '', customer: f.CustomerName || '', status: f.JobStatus || 'open', estimateId: f.EstimateId || '', cart: parseCart(f.StagedLines) };
   }).filter(j => j.status !== 'closed');
   renderJobs();
 }
@@ -1132,8 +1152,10 @@ async function openJob(spId) {
   setStatus('loading', 'Loading job…');
   try {
     const key = job.estimateId || job.number;
-    const [lines, pulls] = await Promise.all([linesFor(key), pullsFor(key)]);
+    // The job row is read again because it may have been staged since the list loaded.
+    const [lines, pulls, row] = await Promise.all([linesFor(key), pullsFor(key), readJob(spId).catch(() => null)]);
     if (seq !== openSeq) return false;        // a different job was opened while this one loaded
+    if (row) applyJobRow(job, row);
     // Only now does the job change. If loading had failed, the screen and the scans would
     // otherwise disagree about which job is open.
     activeJob = job; noQuoteLabel = null;
@@ -1143,6 +1165,7 @@ async function openJob(spId) {
     setStatus('connected', 'SharePoint');
     renderScan();
     show('scan');
+    syncStaged();
     return true;
   } catch (e) {
     if (seq !== openSeq) return false;
@@ -1194,10 +1217,10 @@ async function refreshPulls() {
     const pulls = await pullsFor(key);
     if (seq !== openSeq || key !== currentKey()) return;
     jobPulls = mergeRows(pulls, r => r.jobKey === key);
-    renderLines(); renderJobPulls();
+    renderLines(); renderJobPulls(); syncStaged();
   } catch (e) { /* the next scan or reopen tries again */ }
 }
-function refreshScreen() { if (activeJob || noQuoteLabel) { renderLines(); renderJobPulls(); } }
+function refreshScreen() { if (activeJob || noQuoteLabel) { renderLines(); renderJobPulls(); syncStaged(); } }
 
 function setDir(d) {
   scanDir = d;
@@ -1246,15 +1269,13 @@ function renderScan() {
     document.getElementById('scanJobTitle').textContent = 'Estimate ' + activeJob.number;
     document.getElementById('scanJobSub').textContent = activeJob.customer;
     document.getElementById('scanJobStatus').innerHTML = statusTag(activeJob.status);
-    document.getElementById('btnPicked').style.display = activeJob.status === 'open' ? '' : 'none';
   } else {
     document.getElementById('scanJobTitle').textContent = noQuoteLabel;
     document.getElementById('scanJobSub').textContent = 'No quote yet — will be attached to a customer later';
     document.getElementById('scanJobStatus').innerHTML = '<span class="tag t-extra">No quote</span>';
-    document.getElementById('btnPicked').style.display = 'none';
   }
   // A no-quote job has no estimate number, so there is nothing to put on a label.
-  document.getElementById('btnLabel').style.display = activeJob ? '' : 'none';
+  document.getElementById('btnStage').style.display = activeJob ? '' : 'none';
   document.getElementById('btnCO').style.display = '';
   document.getElementById('btnAddLines').style.display = activeJob ? '' : 'none';
   document.getElementById('btnEndNoq').style.display = activeJob ? 'none' : '';
@@ -1273,6 +1294,7 @@ function renderScan() {
 
 function renderLines() {
   const el = document.getElementById('linesList');
+  const onCart = renderCart();
   if (!jobLines.length) {
     el.innerHTML = '<div class="empty">No estimate lines loaded for this job.<br>Anything scanned will be recorded as an extra.</div>';
     document.getElementById('pickSummary').textContent = '';
@@ -1284,11 +1306,12 @@ function renderLines() {
     const over = l.pulled > l.quoted;
     const cls = over ? 'qty-over' : l.pulled >= l.quoted ? 'qty-done' : (l.pulled > 0 ? 'qty-part' : 'qty-none');
     if (l.pulled >= l.quoted) done++;
+    if (onCart.has(tidyModel(l.model))) return '';     // shown above, on the cart
     // For product with no barcode, or one that will not scan.
     return '<div class="jobline"><div class="jobline-main"><div class="jobline-model">' + esc(l.model) + '</div><div class="jobline-name">' + esc(l.name) + '</div></div>' +
       '<div class="jobline-qty ' + cls + '">' + l.pulled + ' / ' + l.quoted + (over ? ' over' : '') + '</div>' +
       '<button class="btn btn-ghost btn-sm" onclick="tapLine(' + i + ')">' + (scanDir === 'in' ? 'Return' : 'Pull') + '</button></div>';
-  }).join('');
+  }).join('') || '<div class="empty">Everything on this job is on the cart.</div>';
   document.getElementById('pickSummary').textContent = done + ' of ' + jobLines.length + ' lines complete';
 }
 
@@ -1354,7 +1377,7 @@ function scanResult(bad, title, sub, rows) {
   if (bad) alarmSound(); else okSound();
 }
 
-function askingSomething() { return !!(pendingScan || pendingLink || pendingPick || pendingFix || pendingWire); }
+function askingSomething() { return !!(pendingScan || pendingLink || pendingPick || pendingFix || pendingWire || stage); }
 
 // Returns a usable quantity, or 0 when the scan must not go ahead.
 function readQty() {
@@ -1653,35 +1676,30 @@ function loadBarcodeLib() {
   return barcodeLibLoading;
 }
 
-/* One sheet per job: the scannable header, then the picking list. Terry ticks items as
-   he pulls them, the installer scans the barcode off the same page to open the job, and
-   anyone walking past the staging table can see what the material is for. */
-async function printJobLabel() {
-  if (!activeJob) return;
+/* One sheet per visit: the scannable header, then only what is going that day. Terry ticks
+   items as he picks them, the installer scans the barcode off the same page to open the
+   job, and anyone walking past the staging table can see what the material is for. */
+async function printPickSheet(job, items) {
   try {
     await loadBarcodeLib();
-    const code = JOB_PREFIX + activeJob.number;
-    const staged = new Date().toLocaleDateString();
-
-    const rows = jobLines.length
-      ? '<table class="picksheet"><thead><tr><th style="width:26px"></th><th>Model</th><th>Description</th><th style="width:52px;text-align:right">Qty</th></tr></thead><tbody>' +
-        jobLines.map(l =>
+    const rows = items.length
+      ? '<table class="picksheet"><thead><tr><th style="width:26px"></th><th>Model</th><th>Description</th><th style="width:64px;text-align:right">Qty</th></tr></thead><tbody>' +
+        items.map(l =>
           '<tr><td class="tick">☐</td><td class="mono">' + esc(l.model) + '</td><td>' + esc(l.name || '') +
-          '</td><td style="text-align:right">' + l.quoted + (l.pulled ? ' <span style="color:#777">(' + l.pulled + ' pulled)</span>' : '') +
-          '</td></tr>').join('') + '</tbody></table>'
+          '</td><td style="text-align:right">' + (isWireModel(l.model) ? ft(l.qty) : esc(l.qty)) + '</td></tr>').join('') + '</tbody></table>'
       : '<p style="font-size:12px;color:#666">No estimate lines on this job yet.</p>';
 
     document.getElementById('printArea').innerHTML =
       '<div class="joblabel">' +
-      '<div class="joblabel-num">' + esc(activeJob.number) + '</div>' +
-      '<div class="joblabel-cust">' + esc(activeJob.customer) + '</div>' +
+      '<div class="joblabel-num">' + esc(job.number) + '</div>' +
+      '<div class="joblabel-cust">' + esc(job.customer) + '</div>' +
       '<svg id="lbl0"></svg>' +
-      '<div class="joblabel-meta">Staged ' + esc(staged) + ' · scan to open this job</div>' +
+      '<div class="joblabel-meta">Staged ' + esc(new Date().toLocaleDateString()) + (activeInstaller ? ' by ' + esc(activeInstaller) : '') + ' · scan to open this job</div>' +
       '</div>' + rows +
-      '<p class="joblabel-meta" style="margin-top:14px">' + esc(jobLines.length ? jobLines.length + ' lines' : '') +
+      '<p class="joblabel-meta" style="margin-top:14px">' + (items.length ? 'This visit: ' + items.length + ' of the ' + jobLines.length + ' lines on this job' : '') +
       ' · printed ' + esc(new Date().toLocaleString()) + '</p>';
 
-    JsBarcode('#lbl0', code, { format: 'CODE128', width: 2, height: 46, fontSize: 13, margin: 4 });
+    JsBarcode('#lbl0', JOB_PREFIX + job.number, { format: 'CODE128', width: 2, height: 46, fontSize: 13, margin: 4 });
     window.print();
   } catch (e) { toast(e.message, true); }
 }
@@ -1932,16 +1950,232 @@ async function saveUnknown() {
   } finally { savingUnknown = false; }
 }
 
-/* ---------- staging ---------- */
+/* ---------- staging ----------
+   Terry stages a visit, not a whole job: five products out of fifty. What he put on the
+   cart is kept on the job row as StagedLines, small JSON in a plain text column:
 
-async function markPicked() {
-  if (!activeJob) return;
+     { at, by, lines: [{ m: model, q: how many staged, p: how many had already gone out }] }
+
+   Staging records no movement. Nothing leaves stock and nothing bills until an installer
+   scans it. What is still on the cart is worked out from the scans, so there is no second
+   count to drift. JobStatus is 'picked' while anything is on the cart and goes back to
+   'open' once it is empty, so the job can be staged again for the next visit. */
+
+function parseCart(txt) {
   try {
-    await updateItem(LIST.jobs, activeJob.spId, { JobStatus: 'picked', PickedAt: new Date().toISOString(), PickedBy: activeInstaller || '' });
-    activeJob.status = 'picked';
+    const c = JSON.parse(txt || 'null');
+    return c && Array.isArray(c.lines) && c.lines.length ? c : null;
+  } catch (e) { return null; }
+}
+async function readJob(spId) {
+  const sid = await getSiteId(), lid = await getListId(LIST.jobs);
+  return (await spFetch('GET', '/sites/' + sid + '/lists/' + lid + '/items/' + spId + '?expand=fields')).fields || {};
+}
+function applyJobRow(job, f) {
+  for (const j of new Set([job, ...jobs.filter(x => String(x.spId) === String(job.spId))])) {
+    j.status = f.JobStatus || 'open'; j.cart = parseCart(f.StagedLines);
+  }
+}
+
+/* How many of a product have ever left on this job. An undo takes one off, because it never
+   really left. A return does not: that one came back to the shelf or a van, not the cart. */
+const LEFT_SHOP = ['job', 'extra', 'wire', 'warranty'];
+function goneOut(model) {
+  const out = new Map(jobPulls.filter(p => p.qboStatus !== 'cancelled' && LEFT_SHOP.includes(p.type) && sameModel(p.model, model)).map(p => [p.id, p.qty]));
+  let n = 0;
+  for (const q of out.values()) n += q;
+  for (const p of jobPulls) if (p.type === 'undo' && out.has(p.reverses)) n += p.qty;
+  return n;
+}
+function cartLeft() {
+  if (!activeJob || !activeJob.cart) return [];
+  return activeJob.cart.lines.map(c => {
+    const took = Math.max(0, goneOut(c.m) - c.p);
+    // A wire box is on the cart or it is not. The feet used are only known afterwards.
+    return { model: c.m, qty: isWireModel(c.m) ? (took > 0 ? 0 : c.q) : Math.max(0, c.q - took), staged: c.q };
+  }).filter(c => c.qty > 0);
+}
+
+// Draws the cart panel, and returns the models on it so the list below can leave them out.
+function renderCart() {
+  const left = scanDir === 'in' ? [] : cartLeft();     // on returns, every line has to be reachable below
+  document.getElementById('cartPanel').style.display = left.length ? '' : 'none';
+  document.getElementById('linesTitle').textContent = left.length ? 'Rest of the job' : 'Picking list';
+  document.getElementById('btnStage').textContent = cartLeft().length ? 'Change what is staged' : 'Stage for a visit';
+  if (!left.length) return new Set();
+  const c = activeJob.cart, at = new Date(c.at);
+  document.getElementById('cartSummary').textContent = 'Staged' + (c.by ? ' by ' + c.by : '') + (isNaN(at) ? '' : ' ' + at.toLocaleDateString());
+  document.getElementById('cartList').innerHTML = left.map(x => {
+    const i = jobLines.findIndex(l => sameModel(l.model, x.model)), wire = isWireModel(x.model);
+    return '<div class="jobline"><div class="jobline-main"><div class="jobline-model">' + esc(x.model) + '</div><div class="jobline-name">' +
+      esc(i < 0 ? 'No longer on the estimate' : wire ? 'Scan the box' : jobLines[i].name) + '</div></div>' +
+      '<div class="jobline-qty qty-part">' + (wire ? ft(x.qty) : '× ' + x.qty) + '</div>' +
+      (i < 0 ? '' : '<button class="btn btn-ghost btn-sm" onclick="tapLine(' + i + ')">Pull</button>') + '</div>';
+  }).join('');
+  return new Set(left.map(x => tidyModel(x.model)));
+}
+
+/* Keeps Staged / Open on the job row in step with the cart. The row is read again first: this
+   device may still be holding an earlier visit's cart. If it fails, the next scan or the next
+   time the job is opened puts it right. */
+let syncingStaged = false;
+async function syncStaged() {
+  const job = activeJob;
+  const want = () => cartLeft().length ? 'picked' : 'open';
+  const wrong = () => job.cart && ['open', 'picked'].includes(job.status) && job.status !== want();
+  if (!job || syncingStaged || !wrong()) return;
+  syncingStaged = true;
+  try {
+    const row = await readJob(job.spId);
+    if (activeJob !== job) return;
+    applyJobRow(job, row);
+    if (wrong()) {
+      const st = want();
+      await updateItem(LIST.jobs, job.spId, { JobStatus: st });
+      applyJobRow(job, { ...row, JobStatus: st });
+    }
+    if (activeJob !== job) return;
+    document.getElementById('scanJobStatus').innerHTML = statusTag(job.status);
+    renderLines(); renderJobs();
+  } catch (e) { console.warn('Staged status not updated:', e.message); }
+  finally { syncingStaged = false; }
+}
+
+let stage = null;       // { job, ticks: Map(line index -> qty), base }
+const stageDraftKey = job => 'v5_stage_' + (job.estimateId || job.number);
+const stageBase = () => ((activeJob.cart || {}).at || '') + '|' + cartLeft().map(c => c.model + '×' + c.qty).join('|');
+
+async function openStage() {
+  if (!activeJob) return;
+  if (askingSomething()) { alarmSound(); toast('⚠ Answer the question on screen first', true); return; }
+  const job = activeJob, seq = openSeq, btn = document.getElementById('btnStage');
+  btn.disabled = true;
+  try {
+    const [row, pulls] = await Promise.all([readJob(job.spId), pullsFor(currentKey())]);
+    if (activeJob !== job || seq !== openSeq) return;
+    applyJobRow(job, row);
+    jobPulls = mergeRows(pulls, r => r.jobKey === currentKey());
+  } catch (e) { toast('Could not load the latest for this job: ' + e.message, true); return; }
+  finally { btn.disabled = false; }
+  recount();
+  stage = { job, ticks: new Map(), base: stageBase() };
+  // Half-finished picking survives a reload or a look at another job.
+  let draft = null;
+  try { draft = JSON.parse(localStorage.getItem(stageDraftKey(job)) || 'null'); } catch (e) {}
+  const start = draft && draft.base === stage.base ? draft.ticks : cartLeft().map(c => [c.model, c.qty]);
+  for (const [m, q] of start) { const i = jobLines.findIndex(l => sameModel(l.model, m)); if (i >= 0) stage.ticks.set(i, q); }
+  document.getElementById('stText').textContent = !jobLines.length
+    ? 'This job has no estimate lines yet. You can still print the sheet with the job barcode on it.'
+    : cartLeft().length
+      ? 'Ticked is what is on the cart now. Add to it, or untick anything you put back on the shelf.'
+      : 'Tick what is going on this visit and set how many. Print the sheet, load the cart, then mark it staged. Nothing leaves stock until the installer scans it.';
+  document.getElementById('stFind').value = '';
+  document.getElementById('scanBox').blur();
+  document.getElementById('modalStage').classList.add('show');
+  renderLines(); drawStage();
+}
+function closeStage() { stage = null; document.getElementById('modalStage').classList.remove('show'); }
+
+function drawStage() {
+  const find = looseModel(document.getElementById('stFind').value);
+  const row = (l, i) => {
+    const on = stage.ticks.has(i), left = Math.max(0, l.quoted - l.pulled), wire = isWireModel(l.model), n = x => wire ? ft(x) : x;
+    const sub = left <= 0 ? 'All ' + n(l.quoted) + ' already out' : l.pulled > 0 ? n(l.pulled) + ' of ' + n(l.quoted) + ' already out' : n(l.quoted) + ' on the job';
+    return '<label class="jobline" style="cursor:pointer' + (left <= 0 && !on ? ';opacity:.55' : '') + '">' +
+      '<input type="checkbox" style="width:22px;height:22px;flex:0 0 auto" data-st="' + i + '"' + (on ? ' checked' : '') + ' aria-label="Stage ' + esc(l.model) + '">' +
+      '<div class="jobline-main"><div class="jobline-model">' + esc(l.model) + '</div><div class="jobline-name">' + esc(l.name) + '</div><div style="font-size:11.5px;color:var(--text3)">' + sub + '</div></div>' +
+      '<input type="number" min="1" max="9999" inputmode="numeric" data-sq="' + i + '" value="' + (on ? esc(stage.ticks.get(i)) : '') + '" aria-label="How many ' + esc(l.model) + '" style="width:78px;flex:0 0 auto;text-align:right' + (on ? '' : ';visibility:hidden') + '">' +
+      '</label>';
+  };
+  // Finished lines go to the bottom, out of the way but still there for a spare.
+  const list = jobLines.map((l, i) => ({ l, i })).filter(x => !find || looseModel(x.l.model).includes(find) || looseModel(x.l.name).includes(find))
+    .sort((a, b) => (a.l.pulled >= a.l.quoted) - (b.l.pulled >= b.l.quoted) || a.i - b.i);
+  document.getElementById('stList').innerHTML = list.map(x => row(x.l, x.i)).join('') || '<div class="empty">' + (jobLines.length ? 'Nothing on this job matches that.' : '') + '</div>';
+  stageChanged();
+}
+function stageChanged() {
+  document.getElementById('stCount').textContent = stage.ticks.size + ' ticked';
+  document.getElementById('btnStSave').textContent = !stage.ticks.size && cartLeft().length ? 'Clear the cart' : 'Mark staged';
+  try { localStorage.setItem(stageDraftKey(stage.job), JSON.stringify({ base: stage.base, ticks: [...stage.ticks].map(([i, q]) => [jobLines[i].model, q]) })); } catch (e) {}
+}
+function tickStage(i, on) {
+  const l = jobLines[i];
+  if (on) stage.ticks.set(i, Math.max(1, l.quoted - l.pulled)); else stage.ticks.delete(i);
+  const q = document.querySelector('#stList [data-sq="' + i + '"]');
+  if (q) { q.style.visibility = on ? '' : 'hidden'; q.value = on ? stage.ticks.get(i) : ''; }
+  stageChanged();
+}
+document.getElementById('stList').addEventListener('change', e => { if (stage && e.target.dataset.st) tickStage(+e.target.dataset.st, e.target.checked); });
+document.getElementById('stList').addEventListener('input', e => {
+  if (!stage || !e.target.dataset.sq) return;
+  stage.ticks.set(+e.target.dataset.sq, e.target.value.trim());
+  stageChanged();
+});
+document.getElementById('stFind').addEventListener('input', () => { if (stage) drawStage(); });
+// Scanning into the find box ticks the product. It is not a pull.
+document.getElementById('stFind').addEventListener('keydown', e => {
+  if (e.key !== 'Enter' || !stage) return;
+  e.preventDefault();
+  const v = e.target.value.trim(), p = v && lookup(v);
+  if (!p) return;
+  const i = jobLines.findIndex(l => (p.choices || [p]).some(c => sameModel(l.model, c.model)));
+  e.target.value = ''; drawStage();
+  if (i < 0) { alarmSound(); toast('⚠ ' + (p.model || v) + ' is not on this job', true); return; }
+  if (!stage.ticks.has(i)) { stage.ticks.set(i, Math.max(1, jobLines[i].quoted - jobLines[i].pulled)); drawStage(); }
+  okSound(); toast('✓ Ticked ' + jobLines[i].model + '. Check how many.');
+  const box = document.querySelector('#stList [data-st="' + i + '"]');
+  if (box) box.scrollIntoView({ block: 'center' });
+});
+
+// The ticked lines with a usable quantity on every one, or null after saying what is wrong.
+function stagePicks() {
+  const out = [...stage.ticks].sort((a, b) => a[0] - b[0]).map(([i, q]) => ({ model: jobLines[i].model, name: jobLines[i].name, qty: Number(q) }));
+  const bad = out.find(x => !Number.isInteger(x.qty) || x.qty < 1 || x.qty > 9999);
+  if (bad) { alarmSound(); toast('⚠ Check how many ' + bad.model, true); return null; }
+  return out;
+}
+function printStage() {
+  const items = stage && stagePicks();
+  if (!items) return;
+  if (!items.length && jobLines.length) { toast('Tick what is going first', true); return; }
+  printPickSheet(stage.job, items);
+}
+
+async function saveStage() {
+  const items = stage && stagePicks(), st = stage;
+  if (!items) return;
+  if (!items.length && !cartLeft().length) { toast('Tick what is going first', true); return; }
+  if (!items.length && !confirm('Clear the cart for this job? Only do this once everything is back on the shelf.')) return;
+  const btn = document.getElementById('btnStSave');
+  btn.disabled = true;
+  try {
+    // Somebody may have scanned from this cart, or staged the job, while Terry was picking.
+    const key = currentKey(), [row, pulls] = await Promise.all([readJob(st.job.spId), pullsFor(key)]);
+    if (stage !== st) return;
+    applyJobRow(st.job, row);
+    jobPulls = mergeRows(pulls, r => r.jobKey === key);
+    recount();
+    if (stageBase() !== st.base) {
+      st.base = stageBase();
+      const now = cartLeft().map(c => c.model + ' ×' + c.qty).join(', ') || 'nothing';
+      drawStage(); renderLines(); alarmSound();
+      document.getElementById('stText').textContent = '⚠ This cart changed while you were picking. It now has: ' + now + '. Check the ticks below, then press the button again to replace it.';
+      return;
+    }
+    const cart = items.length ? { at: new Date().toISOString(), by: activeInstaller || '', lines: items.map(x => ({ m: x.model, q: x.qty, p: goneOut(x.model) })) } : null;
+    const txt = cart ? JSON.stringify(cart) : '';
+    const saved = await updateItem(LIST.jobs, st.job.spId, { StagedLines: txt, JobStatus: cart ? 'picked' : 'open', PickedAt: cart ? cart.at : '', PickedBy: cart ? cart.by : '' });
+    // A rich text column would hand back something else. Better to say so than to lose the cart.
+    if (cart && !(parseCart((saved || {}).StagedLines) || parseCart((await readJob(st.job.spId)).StagedLines))) throw new Error('the StagedLines column in SharePoint has to be plain text');
+    try { localStorage.removeItem(stageDraftKey(st.job)); } catch (e) {}
+    applyJobRow(st.job, { JobStatus: cart ? 'picked' : 'open', StagedLines: txt });
+    closeStage();
     renderScan(); renderJobs();
-    toast('✓ Marked as staged');
-  } catch (e) { toast(e.message, true); }
+    toast(cart ? '✓ Staged: ' + items.length + (items.length === 1 ? ' product' : ' products') + ' for this visit' : '✓ Cart cleared');
+  } catch (e) {
+    alarmSound();
+    toast('⚠ NOT STAGED: ' + (/StagedLines/.test(e.message) && /not recognized/i.test(e.message) ? 'the StagedLines column is missing from FulfillJobs' : e.message), true);
+  } finally { btn.disabled = false; }
 }
 
 /* ---------- manual job ---------- */
@@ -2472,7 +2706,7 @@ function staleSection(jobs) {
   if (!jobs.length) return '';
   return '<div class="panel"><div class="panel-head"><span class="panel-title">Staged but not collected</span>' +
     '<span class="spacer"></span><span class="tag t-short">' + jobs.length + '</span></div>' +
-    '<p style="color:var(--text3);font-size:12.5px;margin-bottom:10px">Terry picked this material a fortnight or more ago and nobody has taken it. It is off the shelf and unavailable to anyone else.</p>' +
+    '<p style="color:var(--text3);font-size:12.5px;margin-bottom:10px">This was staged a fortnight or more ago and some of it is still on the cart. It is off the shelf and unavailable to anyone else. Open the job to see what is left.</p>' +
     '<table class="keep-cols"><tbody>' + jobs.map(j =>
       '<tr><td class="mono">' + esc(j.EstimateNumber || '—') + '</td><td>' + esc(j.CustomerName || '') + '</td>' +
       '<td>' + ageTag(ageDays(j.PickedAt)) + '</td></tr>').join('') + '</tbody></table></div>';
