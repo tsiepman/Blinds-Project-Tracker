@@ -1130,8 +1130,16 @@ async function loadQuickBooks() {
 
 function setQuickBooks(file) {
   if (!/^QuickBooks/.test(file.source || '') || !file.left) { qbWhy = 'The stock file is still an old RepairQ report. Run Stock snapshot with "write" ticked.'; return; }
-  const list = [...(file.rows || []).map(r => ({ name: r.model, mfr: r.mfr, stock: Number(r.stock) || 0, onOrder: Number(r.onOrder) || 0, counted: true })),
+  const all = [...(file.rows || []).map(r => ({ name: r.model, mfr: r.mfr, stock: Number(r.stock) || 0, onOrder: Number(r.onOrder) || 0, counted: true })),
     ...(file.untracked || []).map(r => ({ name: r.model, mfr: r.mfr, stock: 0, onOrder: Number(r.onOrder) || 0, counted: false }))].filter(x => x.name);
+  // The same name twice is one product entered twice (one filed under a category), so add them up.
+  const once = new Map();
+  for (const x of all) {
+    const had = once.get(nameKey(x.name));
+    if (had) { had.stock += x.stock; had.onOrder += x.onOrder; had.counted = had.counted || x.counted; had.mfr = had.mfr || x.mfr; }
+    else once.set(nameKey(x.name), x);
+  }
+  const list = [...once.values()];
   // A key that fits two items identifies neither.
   const index = keyOf => { const m = new Map(); for (const x of list) { const k = keyOf(x); if (k) m.set(k, m.has(k) ? null : x); } return m; };
   qb = { asOf: file.asOf, items: list, byName: index(x => nameKey(x.name)), bySku: index(x => norm(x.mfr)), loose: index(x => norm(x.name)),
