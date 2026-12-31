@@ -439,6 +439,8 @@ export function orderLines(detail, vendorMap) {
       // rq is blank when the catalog's value is shared across products and so cannot
       // identify stock; mfr is the fallback, matched against the report's
       // Manufacturer SKU column.
+      // The QuickBooks item this product is linked to in SI. The surest key the Orders page has.
+      acct: String(it.AcctgName ?? '').trim(),
       rq: cat?.rq || '',
       mfr: (cat?.part || it.PartNumber || ''),
     };

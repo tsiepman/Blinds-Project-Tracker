@@ -236,18 +236,6 @@ let showDoneJobs = false;
 let openVendors = (() => { try { return new Set(JSON.parse(localStorage.getItem('orders.openVendors') || '[]')); } catch { return new Set(); } })();
 let vendorRefs = [];
 let catalogVendors = [];         // every supplier in the D-Tools catalog, saved by the sync (StockSnapshot row "vendors")
-// model (lower case) -> { sku, others } for products whose RepairQ SKU is shared. The sync
-// blanks a shared SKU rather than return another product's stock, which is right but looks
-// like a missing SKU; this says which product it clashes with, so it can be fixed once.
-let dupeByModel = new Map();
-function setDupes(list) {
-  dupeByModel = new Map();
-  for (const d of list || []) {
-    for (const m of d.models || []) {
-      dupeByModel.set(String(m).trim().toLowerCase(), { sku: d.sku, others: d.models.filter(x => x !== m) });
-    }
-  }
-}
 let view = (() => { try { return localStorage.getItem('orders.view') === 'job' ? 'job' : 'supplier'; } catch { return 'supplier'; } })();
 let jobSearch = '', openJobs = new Set(), busy = false;
 let rowRefs = [], jobRefs = [];     // what the onclick indexes in the current render point at
@@ -330,31 +318,12 @@ async function load() {
     sessionDone.clear();
     try {
       const st = await items(LIST.stock);
-      // The list holds two rows: "stock" (written here) and "vendors" (written by the sync).
-      const vrow = st.find(i => (i.fields || {}).Title === 'vendors');
-      if (vrow) { try { catalogVendors = JSON.parse(vrow.fields.DataJson || '[]'); } catch { catalogVendors = []; } }
-      // RepairQ SKUs the sync found on more than one catalog product. Each one costs both
-      // products their stock figure until the catalog is corrected.
-      const drow = st.find(i => (i.fields || {}).Title === 'dupes');
-      if (drow) { try { setDupes(JSON.parse(drow.fields.DataJson || '[]')); } catch { setDupes([]); } }
-      const srow = st.find(i => !['vendors', 'dupes'].includes((i.fields || {}).Title));
-      if (srow) {
-        const f = srow.fields || {};
-        const saved = JSON.parse(f.DataJson || '{}');
-        // v2 carries which products the report was checked against; older saves are a bare map.
-        if (saved && saved.v >= 2) {
-          stockMap = saved.m || {};
-          stockOrder = saved.o || {};          // v4 and later; before that nothing was on order
-          stockStatuses = saved.statuses || [];
-          stockOrderSource = saved.osrc || '';
-          stockModels = new Set(saved.models || []);
-          stockUnknown = new Set(saved.unknown || []);
-          stockOverrides = saved.overrides || {};
-        }
-        else { stockMap = saved || {}; stockModels = null; }
-        stockAsOf = f.AsOf || '';
-      }
-    } catch (e) { /* list not created yet -- stock stays unloaded */ }
+      // The list holds "stock" (matches made by hand, written here) and rows the sync writes.
+      const row = t => (st.find(i => (i.fields || {}).Title === t) || {}).fields;
+      try { catalogVendors = JSON.parse((row('vendors') || {}).DataJson || '[]'); } catch { catalogVendors = []; }
+      try { stockOverrides = (JSON.parse((row('stock') || {}).DataJson || '{}') || {}).overrides || {}; } catch { stockOverrides = {}; }
+    } catch (e) { /* list not created yet: nothing matched by hand */ }
+    await loadQuickBooks();
     usingSample = false;
     if (!projects.length) { loadSample(); }
     setStatus('connected', 'SharePoint');
@@ -513,6 +482,42 @@ function linesOf(p) {
   try { return JSON.parse(p.OrderLinesJson || '[]').filter(l => l.model && !l.ordered); } catch { return []; }
 }
 
+/* What one job still needs.
+
+   D-Tools lists the whole job for good, delivered or not. The QuickBooks estimate has what was
+   billed already taken off, so the smaller of the two is what is still wanted. Returns null for a
+   job with no estimate: most of those are finished and only still say Installing in D-Tools, so
+   they are left out of the order until somebody asks to see them.
+
+     full   what D-Tools lists          need  what is still to go out
+     off    full less need: gone already, or taken off the estimate
+     toBuy  need, less what is marked ordered. A mark counts from the start of the job.
+
+   Two D-Tools lines can be one QuickBooks item. What is left goes to finish lines first, because
+   rough-in is the part that has usually gone out. */
+function jobLines(p) {
+  const all = linesOf(p).map(l => ({ ...l, full: Math.ceil(Number(l.qty) || 0), key: lineKey(p, l),
+    phase: l.phase === 'roughIn' ? 'roughIn' : 'finish', item: findItem(l) })).filter(l => l.full > 0);
+  const est = qb ? qb.left.get(numKey(p.ProjectNumber || p.Title || '')) : null;
+  if (qb && !est && !showNoEst) return null;
+  const avail = est ? new Map(est) : null;
+  for (const l of [...all].sort((a, b) => (a.phase === 'roughIn') - (b.phase === 'roughIn'))) {
+    l.need = l.full;
+    if (avail) {
+      const name = l.item ? nameKey(l.item.name) : '';
+      l.need = Math.min(l.full, Math.ceil(avail.get(name) || 0));
+      if (l.need) avail.set(name, avail.get(name) - l.need);
+    }
+    l.off = l.full - l.need;
+    l.toBuy = Math.max(0, Math.min(l.need, l.full - orderedQty(l.key)));
+    l.have = l.need - l.toBuy;
+  }
+  all.unmatched = avail ? [...avail].filter(([, q]) => q > 0.001).map(([k, q]) => ({ name: (qb.byName.get(k) || {}).name || k, qty: q })) : [];
+  return all;
+}
+/* What to save so that q of what is still needed reads as ordered. */
+function markOf(l, q) { return q > 0 ? l.off + q : null; }
+
 function build() {
   const today = new Date();
   const horizonEnd = addDays(today, horizonWeeks * 7);
@@ -520,15 +525,14 @@ function build() {
 
   for (const p of projects) {
     if (!onBoard(p)) continue;
-    for (const l of linesOf(p)) {
+    for (const l of jobLines(p) || []) {
       // Only what is still unordered on THIS job counts. A change order that adds three
       // more of something already marked shows up as just those three.
-      const need = Math.ceil(Number(l.qty) || 0);
-      const lkey = lineKey(p, l);
-      const have = Math.min(orderedQty(lkey), need);
-      if (need - have <= 0) continue;
-      const needBy = phaseDate(p, l.phase || 'finish');
-      const key = (l.vendor || 'zz') + '|' + String(l.model).trim().toLowerCase();
+      const { need, have } = l, lkey = l.key;
+      if (l.toBuy <= 0) continue;
+      const needBy = phaseDate(p, l.phase);
+      // Two spellings of one product are one row, or its stock would be used twice.
+      const key = l.item ? 'qb|' + nameKey(l.item.name) : (l.vendor || 'zz') + '|' + String(l.model).trim().toLowerCase();
       const row = byKey.get(key) ?? {
         key, model: l.model, desc: l.desc || '', vendor: l.vendor || '',
         // Where the vendor came from. 'project' means the item's frozen snapshot is in
@@ -538,12 +542,13 @@ function build() {
         // Wire is measured in feet, not counted in pieces. A job with 33 Cat6 runs is
         // 3,245 ft, and ordering "33" of anything would be badly short.
         bulk: !!l.bulk,
-        rq: l.rq || '', mfr: l.mfr || '',      // keys for matching a pasted RQ report
+        item: l.item, mfr: l.mfr || '', acct: l.acct || '',
         cost: Number(l.cost) || 0, qty: 0, jobs: [], needBy: null, orderBy: null
       };
       row.qty += need - have;
+      if (!row.vendor && l.vendor) { row.vendor = l.vendor; row.vendorSource = l.vendorSource || ''; }
       row.jobs.push({ name: p.ProjectName || p.ProjectNumber || '', number: p.ProjectNumber || '',
-        client: p.Client || '', qty: need - have, have, need, key: lkey, needBy });
+        client: p.Client || '', qty: need - have, have, full: l.full, key: lkey, needBy });
       if (needBy && (!row.needBy || needBy < row.needBy)) row.needBy = needBy;
       byKey.set(key, row);
     }
@@ -551,10 +556,9 @@ function build() {
 
   const rows = [];
   for (const r of byKey.values()) {
-    // Net off stock when a report has been pasted. Without one, order is the gross
-    // requirement and the banner says so.
+    // Net off stock. Without it, order is the gross requirement and the banner says so.
     const look = stockLookup(r);
-    r.stock = look.stock; r.onOrder = look.onOrder || 0; r.stockKey = look.key; r.stockWhy = look.why; r.dup = look.dup || null;
+    r.stock = look.stock; r.onOrder = look.onOrder || 0; r.stockKey = look.key; r.stockWhy = look.why;
 
     // Each job on the row has its own order-by date, so the quantity splits: what is
     // already due, and what is only needed later. A row can read "overdue" on the
@@ -630,7 +634,7 @@ function render() {
 
   if (view === 'job') {
     document.getElementById('app').innerHTML = head +
-      '<p class="page-sub">Every open job and what has been marked ordered on it.' + hidden + '</p>' +
+      '<p class="page-sub">Every open job, what it still needs, and what has been marked ordered.' + hidden + '</p>' + qbBanner() +
       '<div class="controls">' + switcher +
         '<div style="flex:1 1 220px"><label class="fld" for="jobSearch">Find a job</label><input id="jobSearch" style="width:100%" placeholder="Number, name or client" value="' + esc(jobSearch) + '" oninput="setJobSearch(this.value)"></div>' +
         '<div style="align-self:flex-end"><button class="btn btn-ghost btn-sm" onclick="load()">Refresh</button></div>' +
@@ -696,13 +700,7 @@ function render() {
 
   document.getElementById('app').innerHTML = head +
     '<p class="page-sub">What upcoming jobs need, grouped by supplier, counted back from when each phase starts.' + hidden + '</p>' +
-    // Said plainly and permanently, because a big number beside a tick box reads as
-    // "buy this many" and these are gross requirements. Stock netting arrives with
-    // QuickBooks; until then the shelf still needs checking.
-    (stockAsOf ? '' :
-      '<div style="background:var(--yellow-dim);color:var(--yellow);border-radius:var(--radius);padding:10px 14px;font-size:12.5px;margin-bottom:16px;line-height:1.55">' +
-      '<b>No stock report loaded — these are quantities the jobs need, not what to buy.</b> ' +
-      'Paste an RQ inventory export below and they become order quantities.</div>') +
+    qbBanner() +
     '<div class="controls">' + switcher +
       '<div><label class="fld">Look ahead</label><select id="horizon" onchange="setHorizon(this.value)">' +
         [4, 8, 12, 26].map(w => '<option value="' + w + '"' + (w === horizonWeeks ? ' selected' : '') + '>' + w + ' weeks</option>').join('') +
@@ -722,7 +720,7 @@ function render() {
       tot('', toBuy.filter(r => !r.vendor || r.vendorSource === 'project').length, 'vendor to fix') +
     '</div>' +
     (covered.length ? '<div style="margin:-6px 0 14px"><button class="btn btn-ghost btn-sm" onclick="toggleCovered()">' + (showCovered ? 'Hide' : 'Show') + ' ' + covered.length + ' line' + (covered.length === 1 ? '' : 's') + ' covered by stock</button></div>' : '') +
-    stockPanel() + fixPanel(built) + leadPanel() + body + '</div>';
+    stockPanel() + fixPanel(built) + unmatchedPanel() + leadPanel() + body + '</div>';
 }
 
 /* ---------- by job ----------
@@ -734,10 +732,7 @@ function jobList() {
   const q = jobSearch.trim().toLowerCase();
   return projects.filter(onBoard)
     .map(p => {
-      const lines = linesOf(p).map(l => {
-        const need = Math.ceil(Number(l.qty) || 0), key = lineKey(p, l);
-        return { ...l, need, key, have: Math.min(orderedQty(key), need), phase: l.phase === 'roughIn' ? 'roughIn' : 'finish' };
-      }).filter(l => l.need > 0);
+      const lines = (jobLines(p) || []).filter(l => l.need > 0);
       /* When each phase is actually scheduled. The By job view lists everything unordered
          on a job with no sense of timing -- which is right for marking things off, and
          baffling when a job shows finish product that is not needed until February. The
@@ -903,7 +898,7 @@ function jobToggle(i) {
 async function jobMark(i, which) {
   const j = jobRefs[i]; if (!j) return;
   const pick = which === 'rough' ? j.lines.filter(l => l.phase === 'roughIn') : j.lines;
-  if (await setMarks(pick.map(l => [l.key, l.need]))) {
+  if (await setMarks(pick.map(l => [l.key, markOf(l, l.need)]))) {
     toast('✓ ' + (which === 'rough' ? 'Rough-in' : 'Everything') + ' marked ordered on ' + (j.p.ProjectNumber || 'the job'));
   }
   render();
@@ -1025,7 +1020,7 @@ async function pdClear(i) {
 
 async function jobLine(i, n, on) {
   const l = jobRefs[i] && jobRefs[i].lines[n]; if (!l) return;
-  if (await setMarks([[l.key, on ? l.need : null]])) toast(on ? '✓ Marked ordered' : 'Unmarked');
+  if (await setMarks([[l.key, on ? markOf(l, l.need) : null]])) toast(on ? '✓ Marked ordered' : 'Unmarked');
   render();
 }
 
@@ -1037,7 +1032,7 @@ async function jobQty(i, n, raw) {
   const l = jobRefs[i] && jobRefs[i].lines[n]; if (!l) return;
   const v = parseFloat(raw);
   const q = !Number.isFinite(v) || v <= 0 ? null : Math.min(v, l.need);
-  if (await setMarks([[l.key, q]])) {
+  if (await setMarks([[l.key, q === null ? null : markOf(l, q)]])) {
     toast(q === null ? 'Unmarked'
       : q >= l.need ? '✓ Marked ordered'
       : '✓ ' + qty(q, l.bulk) + ' of ' + qty(l.need, l.bulk) + ' marked ordered');
@@ -1106,144 +1101,143 @@ function leadPanel() {
 
 let ltOpen = false, ltDirty = false, ltDeleted = [];
 
-/* ---------- stock, from a pasted RQ report ----------
+/* ---------- stock and what jobs still need, from QuickBooks ----------
 
-   Not a daily chore -- you run the report when you sit down to order, which is a moment
-   that actually happens. Pasted here rather than synced because RQ has no link worth
-   building for the three months until QuickBooks takes over.
+   stocksnap.mjs (Art-billing repository) writes ARTStock/rq-stock.json twice each weekday.
+   This page only reads it. Until 31 December 2026 stock came from a RepairQ report somebody
+   loaded here by hand. */
 
-   The match uses the catalog's RQ SKU where it is trustworthy, falling back to the
-   report's Manufacturer SKU. Roughly 90% of answers come out right: most products with
-   no match genuinely have no stock, because the report only lists what you hold. */
+const STOCK_FILE = 'ARTStock/rq-stock.json';
+let qb = null;                      // { asOf, items, byName, bySku, loose, left }, or null when it could not be read
+let qbWhy = '';                     // why it is null, for the banner
+let stockAsOf = '', stockOpen = false;
+let stockOverrides = {};            // normalised model -> 'qb:' + item name, set by hand and kept for good
+let showNoEst = false;              // jobs with no estimate are left out unless asked for
 
-let stockMap = {}, stockAsOf = '', stockOpen = false;
-// Units the report shows as bought but not yet on the shelf (status "On Order", "In
-// Transit"). Already paid for, so they come off what still has to be ordered.
-let stockOrder = {};
-let stockStatuses = [];             // the statuses this report used, for the stock panel
-let stockOrderSource = '';          // where the on-order figures came from in that report
-/* Products whose keys matched nothing in the report AND which have no RepairQ SKU in the
-   catalog to match on. For those, "not in the report" cannot be read as "none held" --
-   Sonos ARC Ultra sits in RQ as AVHASS001632 while the catalog offers only the part
-   number "ARCUltraBlack". They show "?" instead of a wrong 0. */
-let stockUnknown = new Set();
-/* model -> report key, set by hand in the "couldn't match" panel and kept for good. */
-let stockOverrides = {};
-/* Every product in the report just loaded: {key, sku, name, qty}. Held in memory only --
-   6,800 rows is far too much to save, and it is only needed to fix matches by hand right
-   after a load. */
-let stockIndex = [];
-// Products (normalised model) that were on open jobs when the report was loaded. Only
-// their stock is kept -- the full report is ~6,800 SKUs, too big to save -- so a product
-// outside this set was never looked up and reads as unknown, not as zero. null = old save.
-let stockModels = null;
+function nameKey(s) { return String(s ?? '').trim().replace(/\s+/g, ' ').toLowerCase(); }
+function norm(s) { return String(s ?? '').replace(/[^A-Za-z0-9]/g, '').toUpperCase(); }
 
-function stockPanel() {
-  const age = stockAsOf ? Math.floor((Date.now() - new Date(stockAsOf)) / 86400000) : null;
-  const stale = age !== null && age >= 3;
-  const label = stockAsOf
-    ? 'as of ' + new Date(stockAsOf).toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) +
-      (age > 0 ? ' · ' + age + ' day' + (age === 1 ? '' : 's') + ' old' : '')
-    : 'not loaded — quantities below are what the jobs need, not what to buy';
-  // Saved stock holding only RepairQ SKUs means it came from a report with no Manufacturer
-  // SKU column (the Availability Summary), so part-number matches were impossible.
-  const keys = Object.keys(stockMap);
-  const noPartNumbers = stockAsOf && keys.length > 0 && keys.every(k => /^[A-Z]{6}\d{6}$/.test(k));
-  const warn = noPartNumbers ? '<span class="tag t-soon" style="margin-left:6px">wrong report — load the Inventory Listing</span>' : '';
-
-  return '<div class="stock' + (stale || noPartNumbers ? ' stale' : '') + (stockOpen ? ' open lt' : ' lt') + '">' +
-    '<div class="lt-head" onclick="stockToggle()">' +
-      '<span class="panel-title">Stock on hand</span>' +
-      '<span class="vendor-meta">' + esc(label) + '</span>' + warn +
-      '<span class="spacer"></span><span style="color:var(--text3);font-size:12px">' + (stockOpen ? 'hide' : 'update') + '</span>' +
-    '</div><div class="lt-body">' +
-      '<p class="lt-hint">Export the <b>Inventory Listing</b> from RQ and choose the file — the .xls straight out of RQ works. ' +
-      'Or open it in Excel, select all and paste below. ' +
-      'Anything the report does not list is treated as zero, which is correct — it only lists what you hold. ' +
-      'Units the report shows as on order or in transit are counted separately, so they are not bought twice.</p>' +
-      // Where on-order came from, so a report that carries none can be told from a genuine
-      // nothing-on-order.
-      (stockAsOf ? '<p class="lt-hint"><b>On order</b> in the last report came from ' +
-        (stockOrderSource ? esc(stockOrderSource) + ' · ' + Object.keys(stockOrder).length + ' product' + (Object.keys(stockOrder).length === 1 ? '' : 's')
-          : 'nowhere — that report has no On Order column and no unit statuses, so every on-order figure reads 0') + '.</p>' : '') +
-      // What was done with each status, so a status RQ words differently can be spotted.
-      (stockStatuses.length ? '<p class="lt-hint">Statuses in the last report: ' + stockStatuses.map(([s, n]) =>
-        '<b>' + esc(s) + '</b> ' + n + ' <span style="color:var(--text3)">(' +
-        (/^in stock$/i.test(s) ? 'in stock'
-          : /(on\s*order|ordered|in\s*transit|incoming|back\s*order|pending|reserved|allocated)/i.test(s) ? 'on order'
-          : 'ignored') + ')</span>').join(' · ') + '</p>' : '') +
-      '<div style="margin-bottom:10px"><label class="btn btn-sm" style="display:inline-block">Choose file…' +
-        '<input type="file" accept=".xls,.xlsx,.csv,.txt" hidden onchange="stockFile(this)"></label></div>' +
-      '<textarea id="stockPaste" rows="3" placeholder="…or paste the report here"></textarea>' +
-      '<div style="margin-top:10px;display:flex;gap:8px"><button class="btn btn-ghost btn-sm" onclick="stockLoad()">Use pasted text</button>' +
-      (stockAsOf ? '<button class="btn btn-ghost btn-sm" onclick="stockClear()">Clear</button>' : '') + '</div>' +
-    '</div></div>';
+async function loadQuickBooks() {
+  qb = null; qbWhy = ''; stockAsOf = '';
+  try {
+    // Not /content: that redirects, and a browser will not follow a redirect that carries a sign-in.
+    const meta = await graph('GET', '/sites/' + siteId + '/drive/root:/' + STOCK_FILE);
+    const res = await fetch(meta['@microsoft.graph.downloadUrl']);
+    if (!res.ok) throw new Error('GET stock file -> ' + res.status);
+    setQuickBooks(await res.json());
+  } catch (e) { qbWhy = 'The QuickBooks stock file could not be read.'; console.warn('stock:', e.message); }
 }
 
+function setQuickBooks(file) {
+  if (!/^QuickBooks/.test(file.source || '') || !file.left) { qbWhy = 'The stock file is still an old RepairQ report. Run Stock snapshot with "write" ticked.'; return; }
+  const list = [...(file.rows || []).map(r => ({ name: r.model, mfr: r.mfr, stock: Number(r.stock) || 0, onOrder: Number(r.onOrder) || 0, counted: true })),
+    ...(file.untracked || []).map(r => ({ name: r.model, mfr: r.mfr, stock: 0, onOrder: Number(r.onOrder) || 0, counted: false }))].filter(x => x.name);
+  // A key that fits two items identifies neither.
+  const index = keyOf => { const m = new Map(); for (const x of list) { const k = keyOf(x); if (k) m.set(k, m.has(k) ? null : x); } return m; };
+  qb = { asOf: file.asOf, items: list, byName: index(x => nameKey(x.name)), bySku: index(x => norm(x.mfr)), loose: index(x => norm(x.name)),
+    left: new Map(Object.entries(file.left).map(([job, m]) => [numKey(job), new Map(Object.entries(m).map(([k, q]) => [nameKey(k), Number(q) || 0]))])) };
+  stockAsOf = file.asOf || '';
+}
+
+/* The QuickBooks item for a D-Tools line. Exact names come before loose ones, because stripping
+   punctuation makes ".3M" and "3M" the same cable, and they are not. */
+function findItem(l) {
+  if (!qb) return null;
+  const by = stockOverrides[norm(l.model)];
+  if (/^qb:/.test(by || '')) { const x = qb.byName.get(nameKey(by.slice(3))); if (x) return { ...x, why: 'matched by hand' }; }
+  const tries = [[qb.byName, nameKey(l.acct), 'QuickBooks link'], [qb.byName, nameKey(l.model), 'model'], [qb.bySku, norm(l.mfr), 'part number'],
+    [qb.loose, norm(l.acct), 'QuickBooks link'], [qb.loose, norm(l.model), 'model']];
+  for (const [m, k, why] of tries) { const x = k && m.get(k); if (x) return { ...x, why }; }
+  return null;
+}
+
+function stockLookup(r) {
+  if (!qb) return { stock: null, onOrder: null, key: '', why: 'no stock' };
+  const x = r.item;
+  if (!x) return { stock: null, onOrder: null, key: '', why: 'not found in QuickBooks' };
+  return { stock: x.stock, onOrder: x.onOrder, key: x.name, why: x.counted ? x.why : x.why + ', not counted in QuickBooks' };
+}
+
+/* Open jobs that QuickBooks has no estimate for. */
+function noEstimate() {
+  return qb ? projects.filter(p => onBoard(p) && linesOf(p).length && !qb.left.has(numKey(p.ProjectNumber || p.Title || ''))) : [];
+}
+function toggleNoEst() { showNoEst = !showNoEst; render(); }
+
+/* The two things that change what the numbers mean, said above them. */
+function qbBanner() {
+  const box = html => '<div style="background:var(--yellow-dim);color:var(--yellow);border-radius:var(--radius);padding:10px 14px;font-size:12.5px;margin-bottom:16px;line-height:1.55">' + html + '</div>';
+  if (usingSample) return '';
+  if (!qb) return box('<b>No QuickBooks stock. These are quantities the jobs were quoted, not what to buy.</b> ' + esc(qbWhy));
+  const none = noEstimate(); if (!none.length) return '';
+  const fresh = none.filter(p => statusOf(p) !== 'installing').map(p => String(p.ProjectNumber || p.ProjectName || ''));
+  return box('<b>' + none.length + ' open job' + (none.length === 1 ? ' has' : 's have') + ' no QuickBooks estimate' + (showNoEst ? ', and they are counted below at their full D-Tools quantity.' : ', so nothing is being ordered for ' + (none.length === 1 ? 'it' : 'them') + '.') + '</b> ' +
+    'Most are finished jobs that still say Installing in D-Tools.' +
+    (fresh.length ? ' Not installing yet, so check these: ' + esc(fresh.slice(0, 12).join(', ')) + (fresh.length > 12 ? ' and ' + (fresh.length - 12) + ' more' : '') + '.' : '') +
+    ' <button class="btn btn-ghost btn-sm" onclick="toggleNoEst()">' + (showNoEst ? 'Leave them out' : 'Show them anyway') + '</button>');
+}
+
+function stockPanel() {
+  if (!qb) return '';
+  const age = Math.floor((Date.now() - new Date(stockAsOf)) / 86400000), stale = age >= 4;
+  const coming = qb.items.filter(x => x.onOrder > 0).length;
+  return '<div class="stock lt' + (stale ? ' stale' : '') + (stockOpen ? ' open' : '') + '">' +
+    '<div class="lt-head" onclick="stockToggle()">' +
+      '<span class="panel-title">Stock on hand</span>' +
+      '<span class="vendor-meta">QuickBooks, ' + esc(new Date(stockAsOf).toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })) +
+        (age > 0 ? ' · ' + age + ' day' + (age === 1 ? '' : 's') + ' old' : '') + '</span>' +
+      '<span class="spacer"></span><span style="color:var(--text3);font-size:12px">' + (stockOpen ? 'hide' : 'about') + '</span>' +
+    '</div><div class="lt-body">' +
+      '<p class="lt-hint">Read from QuickBooks twice each weekday, so there is no report to load. ' +
+      qb.items.filter(x => x.counted && x.stock > 0).length + ' products are in stock and ' + coming + ' are on open purchase orders.</p>' +
+      '<p class="lt-hint">What a job needs is what is still on its QuickBooks estimate. Anything already billed has been taken off.</p>' +
+      '<p class="lt-hint">A part ordered without a QuickBooks purchase order does not show as on order. Tick it as ordered here instead.</p>' +
+    '</div></div>';
+}
 function stockToggle() { stockOpen = !stockOpen; render(); }
 
-/* ---------- products the report couldn't be matched to ----------
-   The catalog is the weak side: Sonos ARC Ultra has no RepairQ SKU on it, so nothing in
-   the report can be found for it. Rather than call that zero, it shows "?" and lands
-   here, where it can be pointed at the right RepairQ item once. The answer is saved with
-   the stock, so it holds for every future report until someone clears it. */
-let fixOpen = false, fixRefs = [], fixHits = {};
+/* ---------- products not found in QuickBooks ----------
+   Shown as "?" rather than 0, and pointed at the right item once, by hand. */
+let fixOpen = false, fixRefs = [], fixHits = {}, fixQ = {}, fixFind = '';
 
 function fixPanel(rows) {
-  if (!stockAsOf) return '';
-  // Biggest first, by what it would cost to buy: nobody is going to work through 244
-  // products, but the dozen worth real money are worth five minutes.
+  if (!qb) return '';
+  // Biggest first, by what it would cost to buy.
   const all = rows.filter(r => r.stock === null).sort((a, b) => (b.qty * b.cost) - (a.qty * a.cost));
   const q = fixFind.trim().toLowerCase();
   const found = q ? all.filter(r => (r.model + ' ' + r.desc).toLowerCase().includes(q)) : all;
   fixRefs = found.slice(0, 20);
-  const overrides = Object.keys(stockOverrides);
-  if (!all.length && !overrides.length) return '';
-  const canSearch = stockIndex.length > 0;
+  const byHand = Object.keys(stockOverrides).filter(m => /^qb:/.test(stockOverrides[m]));
+  if (!all.length && !byHand.length) return '';
 
-  const row = (r, i) => {
-    const hits = fixHits[i] || [];
-    return '<div class="lt-row" style="align-items:flex-start">' +
-      '<span style="flex:1 1 220px;min-width:0"><b>' + esc(r.model) + '</b>' +
-        '<div class="mini">' + esc(r.desc || '') + '</div>' +
-        // A shared SKU is a catalog fix, not a match to make here -- say so on the row.
-        (r.dup ? '<div class="mini"><span class="tag t-soon">shared SKU</span> ' + esc(r.dup.sku) +
-          ' is also on <b>' + esc(r.dup.others.slice(0, 2).join(', ')) + '</b>' +
-          (r.dup.others.length > 2 ? ' and ' + (r.dup.others.length - 2) + ' more' : '') +
-          ' — correct one of them in the D-Tools catalog</div>' : '') + '</span>' +
-      (canSearch
-        ? '<span style="flex:1 1 260px;min-width:0"><input id="fx' + i + '" placeholder="Search the RepairQ report" ' +
-            'value="' + esc(fixQ[i] || '') + '" oninput="fixSearch(' + i + ',this.value)" style="width:100%">' +
-            (hits.length ? '<div class="fix-hits">' + hits.map(h =>
-              '<button class="btn btn-ghost btn-sm" onclick="fixPick(' + i + ',\'' + h.key + '\')">' +
-              esc(h.name.slice(0, 54)) + ' <span class="sm2">' + esc(h.sku) + ' · ' + h.qty + ' held</span></button>').join('') + '</div>' : '') +
-          '</span>'
-        : '<span class="sm2" style="flex:1 1 200px">Load the report again to search it</span>') +
-      '</div>';
-  };
+  const row = (r, i) => '<div class="lt-row" style="align-items:flex-start">' +
+    '<span style="flex:1 1 220px;min-width:0"><b>' + esc(r.model) + '</b><div class="mini">' + esc(r.desc || '') + '</div></span>' +
+    '<span style="flex:1 1 260px;min-width:0"><input id="fx' + i + '" placeholder="Search QuickBooks items" ' +
+      'value="' + esc(fixQ[i] || '') + '" oninput="fixSearch(' + i + ',this.value)" style="width:100%">' +
+      ((fixHits[i] || []).length ? '<div class="fix-hits">' + fixHits[i].map((h, n) =>
+        '<button class="btn btn-ghost btn-sm" onclick="fixPick(' + i + ',' + n + ')">' + esc(h.name.slice(0, 54)) +
+        ' <span class="sm2">' + (h.counted ? h.stock + ' in stock' : 'not counted') + '</span></button>').join('') + '</div>' : '') +
+    '</span></div>';
 
   return '<div class="lt' + (fixOpen ? ' open' : '') + '">' +
     '<div class="lt-head" onclick="fixToggle()">' +
-      '<span class="panel-title">Couldn\'t match to stock</span>' +
-      '<span class="vendor-meta">' + (all.length ? all.length + ' product' + (all.length === 1 ? '' : 's') + ' showing “?”' : 'all matched') +
-        (all.filter(r => r.dup).length ? ' · ' + all.filter(r => r.dup).length + ' from a shared SKU' : '') +
-        (overrides.length ? ' · ' + overrides.length + ' matched by hand' : '') + '</span>' +
+      '<span class="panel-title">Not found in QuickBooks</span>' +
+      '<span class="vendor-meta">' + (all.length ? all.length + ' product' + (all.length === 1 ? '' : 's') + ' showing “?”' : 'all found') +
+        (byHand.length ? ' · ' + byHand.length + ' matched by hand' : '') + '</span>' +
       '<span class="spacer"></span><span style="color:var(--text3);font-size:12px">' + (fixOpen ? 'hide' : 'fix') + '</span>' +
     '</div><div class="lt-body">' +
-      '<p class="lt-hint">These products have no RepairQ SKU in the D-Tools catalog, so nothing in the report can be found for them. ' +
-      'That is why they show <b>?</b> rather than 0 — it isn\'t a claim that you hold none. Point one at the right RepairQ item and it is remembered for future reports. ' +
-      'The lasting fix is to put the RepairQ SKU on the product in the D-Tools catalog.</p>' +
+      '<p class="lt-hint">These show <b>?</b> because nothing in QuickBooks has their link, name or part number. Point one at the right item and it is remembered. ' +
+      'The lasting fix is to link the product to QuickBooks in D-Tools.</p>' +
       '<div class="lt-row"><input id="fixFind" style="flex:1" placeholder="Filter these products" value="' + esc(fixFind) + '" oninput="setFixFind(this.value)">' +
         '<span class="sm2">' + (found.length > fixRefs.length ? 'showing the ' + fixRefs.length + ' biggest of ' + found.length : found.length + ' shown') +
         ', most expensive first</span></div>' +
       fixRefs.map(row).join('') +
-      (overrides.length ? '<p class="lt-hint" style="margin-top:12px"><b>Matched by hand</b></p>' +
-        overrides.map(m => '<div class="lt-row"><span style="flex:1">' + esc(m) + ' → <span class="sm2">' + esc(stockOverrides[m]) + '</span></span>' +
+      (byHand.length ? '<p class="lt-hint" style="margin-top:12px"><b>Matched by hand</b></p>' +
+        byHand.map(m => '<div class="lt-row"><span style="flex:1">' + esc(m) + ' → <span class="sm2">' + esc(stockOverrides[m].slice(3)) + '</span></span>' +
           '<button class="lt-del" title="Remove" onclick="fixClear(\'' + esc(m) + '\')">×</button></div>').join('') : '') +
     '</div></div>';
 }
 
-let fixQ = {}, fixFind = '';
 function fixToggle() { fixOpen = !fixOpen; render(); }
 function setFixFind(v) {
   fixFind = v; fixHits = {}; fixQ = {}; render();
@@ -1253,321 +1247,52 @@ function setFixFind(v) {
 function fixSearch(i, q) {
   fixQ[i] = q;
   const needle = q.trim().toLowerCase();
-  fixHits[i] = needle.length < 2 ? [] :
-    stockIndex.filter(x => (x.name + ' ' + x.sku).toLowerCase().includes(needle)).slice(0, 6);
+  fixHits[i] = needle.length < 2 ? [] : qb.items.filter(x => (x.name + ' ' + x.mfr).toLowerCase().includes(needle)).slice(0, 6);
   render();
   const el = document.getElementById('fx' + i);
   if (el) { el.focus(); el.setSelectionRange(q.length, q.length); }
 }
-function fixPick(i, key) {
-  const r = fixRefs[i]; if (!r) return;
-  stockOverrides[norm(r.model)] = key;
-  stockUnknown.delete(norm(r.model));
-  // The saved stock only holds keys the products matched, so carry this one across too --
-  // otherwise the match would read as zero until the next report is loaded.
-  const hit = stockIndex.find(x => x.key === key);
-  if (hit) stockMap[key] = hit.qty;
-  fixQ[i] = ''; fixHits[i] = [];
-  saveStock();
-  toast('✓ ' + r.model + ' matched — ' + (stockMap[key] ?? 0) + ' in stock');
+async function fixPick(i, n) {
+  const r = fixRefs[i], h = (fixHits[i] || [])[n]; if (!r || !h) return;
+  stockOverrides[norm(r.model)] = 'qb:' + h.name;
+  fixQ = {}; fixHits = {};
+  if (await saveOverrides()) toast('✓ ' + r.model + ' matched to ' + h.name);
   render();
 }
-function fixClear(model) {
+async function fixClear(model) {
   delete stockOverrides[model];
-  saveStock(); toast('Match removed'); render();
-}
-function stockClear() { stockMap = {}; stockOrder = {}; stockStatuses = []; stockModels = null; stockUnknown = new Set(); stockIndex = []; stockAsOf = ''; saveStock(); render(); }
-
-// RQ exports a genuine old-format .xls, which a browser cannot read on its own. SheetJS
-// can; it is ~900 KB, so it loads only when someone actually picks a spreadsheet.
-// Three CDNs, tried in order: one host being blocked by an extension or a content filter
-// should not be what stops Brian loading a stock report.
-const SHEETJS_CDNS = [
-  'https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js',
-  'https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js',
-  'https://unpkg.com/xlsx@0.18.5/dist/xlsx.full.min.js',
-];
-let sheetJs = null;
-function loadSheetJs() {
-  if (window.XLSX) return Promise.resolve();
-  if (sheetJs) return sheetJs;
-  sheetJs = (async () => {
-    const tried = [];
-    for (const url of SHEETJS_CDNS) {
-      try {
-        await loadScript(url);
-        if (window.XLSX) return;
-      } catch (e) { /* try the next one */ }
-      tried.push(url.split('/')[2]);
-    }
-    throw new Error('the spreadsheet reader did not load (tried ' + tried.join(', ') +
-      '). Save the report as CSV and load that instead — CSV needs no reader.');
-  })();
-  // A cached rejection would make every later attempt fail instantly without retrying.
-  sheetJs.catch(() => { sheetJs = null; });
-  return sheetJs;
-}
-
-function loadScript(src) {
-  return new Promise((ok, bad) => {
-    const s = document.createElement('script');
-    s.src = src;
-    s.onload = ok;
-    s.onerror = () => bad(new Error(src));
-    document.head.appendChild(s);
-  });
-}
-
-async function stockFile(input) {
-  const file = input.files && input.files[0];
-  input.value = '';                                   // so picking the same file again still fires
-  if (!file) return;
-  try {
-    toast('Reading ' + file.name + '…');
-    let text;
-    if (/\.(csv|txt)$/i.test(file.name)) text = await file.text();
-    else {
-      await loadSheetJs();
-      const wb = XLSX.read(await file.arrayBuffer(), { type: 'array' });
-      text = XLSX.utils.sheet_to_csv(wb.Sheets[wb.SheetNames[0]], { FS: '\t', RS: '\n', blankrows: false });
-    }
-    stockLoadText(text);
-  } catch (e) { toast('Could not read ' + file.name + ': ' + e.message, true); }
-}
-
-// Excel copies as tab-separated; a saved .csv is comma-separated. Sniff rather than ask.
-function parseDelimited(text) {
-  // Judged over the first lines, not the first one: the RQ export opens with a title and a
-  // date stamp, neither of which has a separator in it, and reading a tab-separated paste
-  // as CSV puts the whole report into one column.
-  const sample = text.split('\n').slice(0, 20);
-  const count = ch => sample.reduce((n, l) => n + (l.split(ch).length - 1), 0);
-  const delim = count('\t') >= count(',') ? '\t' : ',';
-  const rows = []; let row = [], cell = '', q = false;
-  for (let i = 0; i < text.length; i++) {
-    const c = text[i];
-    if (q) { if (c === '"') { if (text[i + 1] === '"') { cell += '"'; i++; } else q = false; } else cell += c; }
-    else if (c === '"') q = true;
-    else if (c === delim) { row.push(cell); cell = ''; }
-    else if (c === '\n') { row.push(cell); rows.push(row); row = []; cell = ''; }
-    else if (c !== '\r') cell += c;
-  }
-  if (cell !== '' || row.length) { row.push(cell); rows.push(row); }
-  return rows.filter(r => r.some(v => v.trim() !== ''));
-}
-
-function stockLoad() {
-  const raw = document.getElementById('stockPaste').value.trim();
-  if (!raw) { toast('Paste the report first', true); return; }
-  stockLoadText(raw);
-}
-
-function stockLoadText(raw) {
-  const rows = parseDelimited(raw);
-  // The export carries a title and a date stamp before the real header, so find the
-  // header rather than assuming it is first.
-  const hIdx = rows.findIndex(r => r.some(c => c.trim().toLowerCase() === 'product sku'));
-  if (hIdx < 0) { toast('No "Product SKU" column found — is that the inventory listing?', true); return; }
-  const head = rows[hIdx].map(h => h.trim().toLowerCase());
-  const cSku = head.indexOf('product sku'), cMfr = head.indexOf('manufacturer sku');
-  const cStatus = head.indexOf('status'), cName = head.indexOf('product name');
-  // RQ names the quantity differently per report: the Inventory Listing (one row per unit)
-  // says "Quantity", the Inventory Availability Summary says "In Stock". Missing it used to
-  // read every row as zero and save an empty stock list with no warning.
-  const cQty = ['quantity', 'in stock', 'on hand', 'qty on hand', 'available', 'qty']
-    .map(n => head.indexOf(n)).find(i => i >= 0) ?? -1;
-  if (cQty < 0) { toast('Found "Product SKU" but no Quantity or In Stock column — is that an inventory report?', true); return; }
-  // Two shapes of report. The Availability Summary has a column of its own for what is on
-  // a purchase order; the Inventory Listing has a row per unit with a status instead, and
-  // units on a PO may not be listed at all.
-  // Matched loosely: RQ words it "On Order" in one report and "Qty On Order" or
-  // "On Order Qty" elsewhere. Anything with a money word in it is a value, not a count.
-  const onOrderRe = /(on\s*-?\s*order|on\s*po|incoming|in\s*transit|due\s*in)/;
-  const cOnOrder = head.findIndex(h => onOrderRe.test(h) && !/(cost|value|price|amount|total\s*\$)/.test(h));
-  // Committed goes to the D-Tools catalog, not to the order figures: what is spoken for
-  // is already counted on the jobs themselves here.
-  const cCommitted = head.findIndex(h => /(committed|reserved|allocated)/.test(h) && !/(cost|value|price|amount)/.test(h));
-
-  const map = {}, onOrder = {};
-  const forCatalog = new Map();          // RepairQ SKU -> the figures the sync pushes to D-Tools
-  const seenStatus = new Map();          // every status in the file, for the "what I did with it" note
-  let used = 0, orderedRows = 0;
-  for (const r of rows.slice(hIdx + 1)) {
-    const status = (cStatus >= 0 ? String(r[cStatus] ?? '') : '').trim();
-    // The listing has a row per unit, each with a status. Held stock is what is on the
-    // shelf; a unit on a purchase order is already bought and must not be bought twice,
-    // so it is counted separately rather than ignored.
-    const held = !status || /^in stock$/i.test(status);
-    const coming = !held && /(on\s*order|ordered|in\s*transit|incoming|back\s*order|pending|reserved|allocated)/i.test(status);
-    if (status) seenStatus.set(status, (seenStatus.get(status) || 0) + 1);
-    // Accounting format: the summary report shows oversold stock as "(20.00)".
-    const num = raw => (/^\(.*\)$/.test(raw) ? -1 : 1) * (parseFloat(String(raw).replace(/[^0-9.]/g, '')) || 0);
-    const q = num(String(r[cQty] ?? '').trim());
-    // A report with its own column carries on-order on the same row as the stock. A product
-    // with none on the shelf but five on a PO still matters, so the row is not skipped for
-    // a zero quantity until both are zero.
-    const qo = cOnOrder >= 0 ? num(String(r[cOnOrder] ?? '').trim()) : 0;
-    if ((!held && !coming) || (q <= 0 && qo <= 0)) continue;
-    // The whole report, product by product, for the sync to copy into the D-Tools catalog.
-    // Kept separate from the lookup maps above, which are keyed by every alias at once.
-    if (cSku >= 0) {
-      const sku = String(r[cSku] ?? '').trim();
-      if (sku) {
-        const e = forCatalog.get(norm(sku)) ?? { sku, mfr: String(r[cMfr] ?? '').trim(), name: String(r[cName] ?? '').trim(), stock: 0, onOrder: 0, committed: cCommitted >= 0 ? 0 : null };
-        if (held) e.stock += Math.max(0, q); else e.onOrder += Math.max(0, q);
-        if (qo > 0) e.onOrder += qo;
-        if (cCommitted >= 0) e.committed += Math.max(0, num(String(r[cCommitted] ?? '').trim()));
-        forCatalog.set(norm(sku), e);
-      }
-    }
-    const into = held ? map : onOrder;
-    for (const idx of [cSku, cMfr]) {
-      if (idx < 0) continue;
-      const k = norm(r[idx]);
-      if (!k) continue;
-      if (q > 0) { into[k] = (into[k] || 0) + q; if (held) used++; else orderedRows++; }
-      if (qo > 0) { onOrder[k] = (onOrder[k] || 0) + qo; orderedRows++; }
-    }
-  }
-  if (!used && !orderedRows) { toast('Found the header but no rows with a quantity', true); return; }
-
-  // Keep only stock for products on open jobs. The whole report is too big to save
-  // (~105,000 characters against the list's limit), and nothing else is ever looked up.
-  const wanted = new Set(), models = new Set();
-  for (const p of projects) {
-    if (!onBoard(p)) continue;
-    for (const l of linesOf(p)) {
-      models.add(norm(l.model));
-      for (const k of [l.rq, l.mfr, l.model]) { const n = norm(k); if (n) wanted.add(n); }
-    }
-  }
-  // Keys matched by hand count as wanted too, or a saved match would be lost on the next load.
-  for (const k of Object.values(stockOverrides)) if (k) wanted.add(k);
-  const kept = {}, keptOrder = {};
-  for (const k of wanted) {
-    if (map[k] != null) kept[k] = map[k];
-    if (onOrder[k] != null) keptOrder[k] = onOrder[k];
-  }
-
-  // A product with no RepairQ SKU in the catalog, whose other keys match nothing in the
-  // report, cannot be called zero -- we simply could not look it up.
-  const unknown = new Set();
-  for (const p of projects) {
-    if (!onBoard(p)) continue;
-    for (const l of linesOf(p)) {
-      const model = norm(l.model);
-      if (stockOverrides[model]) continue;
-      const matched = [norm(l.rq), norm(l.mfr), model].some(k => k && (map[k] != null || onOrder[k] != null));
-      if (!matched && !norm(l.rq)) unknown.add(model);
-    }
-  }
-
-  // Kept for this session only, so a mismatch can be pointed at the right RepairQ item.
-  const index = new Map();
-  for (const r of rows.slice(hIdx + 1)) {
-    const sku = String(r[cSku] ?? '').trim();
-    if (!sku) continue;
-    const k = norm(sku);
-    if (!index.has(k)) index.set(k, { key: k, sku, name: String(r[cName] ?? '').trim(), qty: 0 });
-    index.get(k).qty = map[k] ?? index.get(k).qty;
-  }
-  stockIndex = [...index.values()].filter(x => x.qty > 0).sort((a, b) => a.name.localeCompare(b.name));
-
-  stockMap = kept;
-  stockOrder = keptOrder;
-  stockStatuses = [...seenStatus.entries()].sort((a, b) => b[1] - a[1]).slice(0, 12);
-  stockOrderSource = cOnOrder >= 0 ? 'the "' + rows[hIdx][cOnOrder].trim() + '" column' : (cStatus >= 0 ? 'unit statuses' : '');
-  stockModels = models;
-  stockUnknown = unknown;
-  stockAsOf = new Date().toISOString();
-  saveStock();
-  // The whole report goes to a file, for the sync to copy into the D-Tools catalog. Too
-  // big for a list field, and unrelated to the order figures, so it travels separately.
-  uploadStockFile([...forCatalog.values()]);
-  stockOpen = false;
-  const held = build().filter(r => r.stock > 0).length;
-  if (cMfr < 0) {
-    // The Availability Summary has no Manufacturer SKU column, so every product that can
-    // only be matched by its part number reads "?". Worth being loud about.
-    toast('Loaded, but this report has no Manufacturer SKU column — use the Inventory Listing report or part numbers can\'t be matched', true);
-  } else {
-    const coming = build().filter(r => r.onOrder > 0).length;
-    toast('✓ Stock loaded — ' + held + ' product' + (held === 1 ? ' on the list is' : 's on the list are') + ' on the shelf' +
-      (coming ? ' · ' + coming + ' already on order' : '') +
-      (unknown.size ? ' · ' + unknown.size + " couldn't be matched" : ''));
-  }
+  if (await saveOverrides()) toast('Match removed');
   render();
 }
 
-function norm(s) { return String(s ?? '').replace(/[^A-Za-z0-9]/g, '').toUpperCase(); }
-
-// Catalog RQ SKU first (blank when shared across products and so meaningless), then the
-// manufacturer part number against the report's Manufacturer SKU column.
-/* Stock for one product, and the key it was found under, so a line can show its working.
-   Worked out here rather than when a report is loaded -- the old saved stock has no record
-   of what failed to match, and a wrong 0 should not survive until someone reloads. */
-function stockLookup(r) {
-  if (!stockAsOf) return { stock: null, onOrder: null, key: '', why: 'no report' };
-  const model = norm(r.model);
-  const at = (k, src) => ({ stock: stockMap[k] ?? 0, onOrder: stockOrder[k] ?? 0, key: k, why: src });
-  const ov = stockOverrides[model];
-  if (ov) return at(ov, 'matched by hand');
-  // Not on an open job when the report was loaded, so it was never looked up.
-  if (stockModels && !stockModels.has(model)) return { stock: null, onOrder: null, key: '', why: 'not checked' };
-  for (const [k, src] of [[norm(r.rq), 'RepairQ SKU'], [norm(r.mfr), 'part number'], [model, 'model']]) {
-    if (k && (stockMap[k] != null || stockOrder[k] != null)) return at(k, src);
-  }
-  // With a RepairQ SKU on the product, absence from the report really does mean none held.
-  if (norm(r.rq)) return { stock: 0, onOrder: 0, key: norm(r.rq), why: 'RepairQ SKU, none held' };
-  // Without one, there is nothing to look up: say so rather than call it zero. When the
-  // reason is a shared SKU, name the product it clashes with -- that is the catalog fix.
-  const dup = dupeByModel.get(String(r.model).trim().toLowerCase());
-  if (dup) return { stock: null, onOrder: null, key: '', why: 'RepairQ SKU ' + dup.sku + ' is also on ' + dup.others.slice(0, 2).join(', ') + (dup.others.length > 2 ? ' and ' + (dup.others.length - 2) + ' more' : '') + ' — fix one in the D-Tools catalog', dup };
-  return { stock: null, onOrder: null, key: '', why: 'no RepairQ SKU on the product' };
-}
-function stockFor(r) { return stockLookup(r).stock; }
-
-/* The full report, saved to the site's document library for the sync to read. It fills
-   Stock, Committed and On order on the matching D-Tools catalog product, so a salesman
-   speccing a job sees what is held. RepairQ stays the master -- this is a daily copy.
-   Failing to upload is not worth a scene: the Orders page itself is unaffected. */
-async function uploadStockFile(rows) {
-  if (usingSample || !rows.length) return;
+async function saveOverrides() {
+  if (usingSample) return true;
   try {
-    if (!siteId) siteId = (await graph('GET', '/sites/' + SITE_HOSTNAME + ':' + SITE_PATH)).id;
-    const body = JSON.stringify({ asOf: stockAsOf, source: 'RepairQ', count: rows.length, rows });
-    const t = await token();
-    if (!t) return;
-    const res = await fetch('https://graph.microsoft.com/v1.0/sites/' + siteId +
-      '/drive/root:/ARTStock/rq-stock.json:/content', {
-      method: 'PUT',
-      headers: { Authorization: 'Bearer ' + t, 'Content-Type': 'application/json' },
-      body
-    });
-    if (!res.ok) throw new Error('PUT ' + res.status);
-    console.log('stock file uploaded for the D-Tools push: ' + rows.length + ' products');
-  } catch (e) {
-    console.warn('stock file not uploaded:', e.message);
-    toast('Stock loaded, but the D-Tools copy could not be saved — the Orders page is unaffected', true);
-  }
-}
-
-async function saveStock() {
-  if (usingSample) return;
-  try {
-    const lid = await listId(LIST.stock);
-    const all = await items(LIST.stock);
-    // Never truncate: a cut-off JSON string fails to parse on the next load and the stock
-    // silently disappears. The filtering in stockLoadText keeps this well inside the limit.
-    const data = JSON.stringify({ v: 4, m: stockMap, o: stockOrder, statuses: stockStatuses, osrc: stockOrderSource,
-      models: stockModels ? [...stockModels] : [], unknown: [...stockUnknown], overrides: stockOverrides });
-    if (data.length > 60000) { toast('Stock is too large to save — it works until the page is reloaded', true); return; }
-    const fields = { Title: 'stock', DataJson: data, AsOf: stockAsOf };
-    // Never overwrite either of the sync's own rows.
-    const mine = all.find(i => !['vendors', 'dupes'].includes((i.fields || {}).Title));
+    const lid = await listId(LIST.stock), mine = (await items(LIST.stock)).find(i => (i.fields || {}).Title === 'stock');
+    const fields = { Title: 'stock', DataJson: JSON.stringify({ v: 5, overrides: stockOverrides }) };
     if (mine) await graph('PATCH', '/sites/' + siteId + '/lists/' + lid + '/items/' + mine.id + '/fields', fields);
     else await graph('POST', '/sites/' + siteId + '/lists/' + lid + '/items', { fields });
-  } catch (e) { console.warn('stock not saved:', e.message); }
+    return true;
+  } catch (e) { console.warn('match not saved:', e.message); toast('That match did not save. Press Refresh and try again.', true); return false; }
+}
+
+/* ---------- on an estimate, but not on the order ----------
+   Product still on a QuickBooks estimate that no D-Tools line was matched to: renamed, swapped by
+   hand, or marked Do Not Order. Nothing below asks for it, so it is listed here instead of lost. */
+let unmatchedOpen = false;
+function toggleUnmatched() { unmatchedOpen = !unmatchedOpen; render(); }
+function unmatchedPanel() {
+  if (!qb) return '';
+  const rows = projects.filter(onBoard).flatMap(p => ((jobLines(p) || []).unmatched || []).map(u => ({ ...u, job: p.ProjectNumber || '', client: p.Client || '' })))
+    .sort((a, b) => a.job.localeCompare(b.job, undefined, { numeric: true }) || a.name.localeCompare(b.name));
+  if (!rows.length) return '';
+  return '<div class="lt' + (unmatchedOpen ? ' open' : '') + '">' +
+    '<div class="lt-head" onclick="toggleUnmatched()"><span class="panel-title">On an estimate, not on this list</span>' +
+      '<span class="vendor-meta">' + rows.length + ' line' + (rows.length === 1 ? '' : 's') + ' on ' + new Set(rows.map(r => r.job)).size + ' jobs</span>' +
+      '<span class="spacer"></span><span style="color:var(--text3);font-size:12px">' + (unmatchedOpen ? 'hide' : 'show') + '</span></div>' +
+    '<div class="lt-body"><p class="lt-hint">Still on the QuickBooks estimate, but no buyable D-Tools line matches it. It was renamed, swapped by hand, or is marked Do Not Order. Nothing below orders these.</p>' +
+      rows.map(r => '<div class="lt-row"><span style="flex:0 0 110px" class="jnum">' + esc(r.job) + '</span><span style="flex:1">' + esc(r.name) + ' <span class="sm2">' + esc(r.client) + '</span></span><b>' + (Math.round(r.qty * 100) / 100).toLocaleString() + '</b></div>').join('') +
+    '</div></div>';
 }
 
 function ltToggle() { ltOpen = !ltOpen; render(); }
@@ -1633,7 +1358,7 @@ function lineHtml(r) {
     '<div class="line-box"><input type="checkbox" aria-label="' + esc(r.model) + ' ordered"' + (done ? ' checked' : '') + (busy ? ' disabled' : '') + ' onchange="toggleRow(' + ref + ', this.checked)"></div>' +
     '<div class="line-main"><div class="line-model">' + esc(r.model) + stale + (done ? ' <span class="tag t-done">marked ordered</span>' : '') + (cov ? ' <span class="tag t-done">' + (r.stock > 0 ? 'covered by stock' : 'already on order') + '</span>' : '') + '</div>' +
     '<div class="line-desc">' + esc(r.desc) + '</div>' +
-    // Show the working: which RepairQ item the stock figure came from, or why there isn't one.
+    // Show the working: which QuickBooks item the stock figure came from, or why there isn't one.
     (stockAsOf ? '<div class="mini">' + (r.stockKey
         ? 'stock matched on ' + esc(r.stockKey) + ' <span style="color:var(--text3)">(' + esc(r.stockWhy) + ')</span>'
         : '<span class="oth">' + esc(r.stockWhy) + '</span>') + '</div>' : '') +
@@ -1646,15 +1371,15 @@ function lineHtml(r) {
       (j.have > 0 ? ' <span class="had">(' + qty(j.have, r.bulk) + ' already marked)</span>' : '') + '</span></div>').join('') + '</div></div>' +
     // Plain numbers, because "have 12 / 16" read as a fraction to everyone who saw it.
     '<div class="line-num"><span class="lbl">in stock</span>' +
-      (!stockAsOf ? '<b class="dim" title="No stock report loaded">—</b>'
-        : r.stock === null ? '<b class="dim" title="Could not be matched to anything in the RepairQ report, so this is not a zero">?</b>'
+      (!stockAsOf ? '<b class="dim" title="No QuickBooks stock">—</b>'
+        : r.stock === null ? '<b class="dim" title="Not found in QuickBooks, so this is not a zero">?</b>'
         : '<b' + (r.stock > 0 ? '' : ' class="dim"') + '>' + qty(r.stock, r.bulk) + '</b>') + '</div>' +
-    // Bought but not yet on the shelf, from the report's own status. Its own column so it
+    // Bought but not yet on the shelf, from open purchase orders. Its own column so it
     // is never mistaken for stock, and never ordered twice.
     '<div class="line-num"><span class="lbl">on order</span>' +
       (!stockAsOf ? '<b class="dim">—</b>'
         : r.stock === null ? '<b class="dim">?</b>'
-        : '<b' + (r.onOrder > 0 ? '' : ' class="dim"') + ' title="Already on a purchase order in RepairQ">' + qty(r.onOrder, r.bulk) + '</b>') + '</div>' +
+        : '<b' + (r.onOrder > 0 ? '' : ' class="dim"') + ' title="On an open purchase order in QuickBooks">' + qty(r.onOrder, r.bulk) + '</b>') + '</div>' +
     '<div class="line-num"><span class="lbl">needed</span><b>' + qty(r.qty, r.bulk) + '</b></div>' +
     // Split so a supplier order can be placed for what is actually due, and the rest is
     // still visible rather than hidden until it is late.
@@ -1708,7 +1433,7 @@ async function toggleRow(i, on) {
   const r = rowRefs[i]; if (!r) return;
   if (on) {
     const prev = r.jobs.map(j => [j.key, ordered.has(j.key) ? ordered.get(j.key).qty : null]);
-    if (await setMarks(r.jobs.map(j => [j.key, j.need]))) {
+    if (await setMarks(r.jobs.map(j => [j.key, j.full]))) {
       sessionDone.set(r.key, { ...r, done: true, prev });
       toast('✓ Marked ordered' + (r.jobs.length > 1 ? ' on ' + r.jobs.length + ' jobs' : ''));
     }

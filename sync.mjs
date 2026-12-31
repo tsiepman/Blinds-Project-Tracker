@@ -56,8 +56,10 @@ async function main() {
   // a new message, so the list of message ids moves whenever a vendor fix does -- and
   // reading that list is one small request, where reading the products means fetching
   // every message (the base catalog alone is ~9,000 product rows).
+  // LINES_SHAPE goes up when orderLines() starts saving something new, so every job is rebuilt once.
+  const LINES_SHAPE = 'lines 2: QuickBooks link';
   const catalogPrint = createHash('sha1')
-    .update(catalogs.map(c => c.Id).join('\n'))
+    .update([LINES_SHAPE, ...catalogs.map(c => c.Id)].join('\n'))
     .digest('hex').slice(0, 16);
 
   // So products are only read when some project actually needs rebuilding, and at most
