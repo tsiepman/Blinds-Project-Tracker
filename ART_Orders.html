@@ -158,6 +158,12 @@
   .jobs .jnum { font-family: var(--mono); color: var(--text3); }
   .jobs .jcl { color: var(--text3); }
   .jobs .jnow { color: var(--accent); font-weight: 600; }
+  .tk { border: 1px solid var(--border); border-radius: var(--radius); margin-bottom: 8px; }
+  .tk-h, .tk-l { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; padding: 9px 12px; }
+  .tk-h { cursor: pointer; }
+  .tk-l { border-top: 1px solid var(--border); padding-left: 32px; }
+  .tk-n { flex: 1 1 240px; min-width: 0; }
+  .tk-b { display: flex; gap: 5px; flex-wrap: wrap; }
   .fix-hits { display: flex; flex-direction: column; gap: 4px; margin-top: 5px; }
   .fix-hits .btn { justify-content: flex-start; text-align: left; }
 
@@ -312,10 +318,10 @@ async function load() {
     // a duplicate row instead of updating the existing one.
     leadTimes = lt.map(i => ({ id: i.id, ...(i.fields || {}) }));
     ordered = new Map(od.filter(i => (i.fields || {}).LineKey)
-      .map(i => [i.fields.LineKey, { id: i.id, qty: parseOrderedQty(i.fields.Title) }]));
+      .map(i => [i.fields.LineKey, { id: i.id, qty: parseOrderedQty(i.fields.Title), note: parseTickNote(i.fields.Title), at: String(i.fields.OrderedAt || '') }]));
     dateOverrides = new Map(pd.filter(i => (i.fields || {}).Title)
       .map(i => [numKey(i.fields.Title), { id: i.id, ...i.fields }]));
-    sessionDone.clear();
+    sessionDone.clear(); tickUndo = null;
     try {
       const st = await items(LIST.stock);
       // The list holds "stock" (matches made by hand, written here) and rows the sync writes.
@@ -720,7 +726,7 @@ function render() {
       tot('', toBuy.filter(r => !r.vendor || r.vendorSource === 'project').length, 'vendor to fix') +
     '</div>' +
     (covered.length ? '<div style="margin:-6px 0 14px"><button class="btn btn-ghost btn-sm" onclick="toggleCovered()">' + (showCovered ? 'Hide' : 'Show') + ' ' + covered.length + ' line' + (covered.length === 1 ? '' : 's') + ' covered by stock</button></div>' : '') +
-    stockPanel() + fixPanel(built) + unmatchedPanel() + leadPanel() + body + '</div>';
+    stockPanel() + ticksPanel() + fixPanel(built) + unmatchedPanel() + leadPanel() + body + '</div>';
 }
 
 /* ---------- by job ----------
@@ -1284,6 +1290,125 @@ async function saveOverrides() {
   } catch (e) { console.warn('match not saved:', e.message); toast('That match did not save. Press Refresh and try again.', true); return false; }
 }
 
+/* ---------- old ticks ----------
+   Before 2027 a tick meant "ordered through Advance", and nothing ever took it off when the part
+   arrived or went to site. Any tick from then on something a job is still waiting for, that
+   QuickBooks stock and purchase orders do not cover, may be hiding a part nobody ordered. Terry
+   says what happened to each one, and the answer is kept on the tick itself: its Title goes from
+   "5" to "5 coming, Terry Young". parseOrderedQty() reads the number and ignores the rest.
+
+     coming   ordered, not here yet      tick stays, unless a QuickBooks purchase order covers it
+     site     at the job, not billed     tick stays until it is billed
+     shop     on our shelf               tick goes, because QuickBooks stock covers it. If the
+                                         QuickBooks count is too low to, it stays, for a count fix
+     never    was never ordered          tick goes, and the part is back on the order list     */
+
+const TICKS_BEFORE = '2027-01-01T06:00:00Z';       // midnight in Winnipeg
+const TICK_TABS = [['', 'To sort'], ['coming', 'Coming'], ['site', 'On site, not billed'], ['shop', 'In the shop, count is off']];
+let ticksOpen = false, tickTab = '', tickFind = '', tickRefs = [], tickUndo = null;
+const tickOpenJobs = new Set();
+
+function parseTickNote(t) { const m = /^\s*[\d.]+\s+(coming|site|shop)\b/.exec(String(t ?? '')); return m ? m[1] : ''; }
+
+function tickJobs() {
+  const byItem = new Map(), lines = [];
+  for (const p of projects) {
+    if (!onBoard(p)) continue;
+    for (const l of jobLines(p) || []) {
+      if (l.need <= 0 || !l.item) continue;
+      const o = ordered.get(l.key), k = nameKey(l.item.name), note = l.have > 0 && o ? o.note || '' : '';
+      const old = l.have > 0 && !!o && !note && !(o.at && o.at >= TICKS_BEFORE);
+      const t = byItem.get(k) || { need: 0, old: 0 };
+      // Parts already answered for are out of the sum: they need nothing more from stock.
+      t.need += note ? l.need - l.have : l.need;
+      if (old) t.old += l.have;
+      byItem.set(k, t);
+      if (note || old) lines.push({ p, l, note, k });
+    }
+  }
+  const hides = x => { const t = byItem.get(x.k), short = t.need - x.l.item.stock - x.l.item.onOrder; return Math.max(0, short) > Math.max(0, short - t.old); };
+  const jobs = new Map();
+  for (const x of lines) {
+    if (!x.note && !hides(x)) continue;
+    const id = x.note + '|' + jobId(x.p);
+    if (!jobs.has(id)) jobs.set(id, { id, p: x.p, note: x.note, lines: [], value: 0 });
+    const j = jobs.get(id); j.lines.push(x.l); j.value += x.l.have * (Number(x.l.cost) || 0);
+  }
+  return [...jobs.values()].sort((a, b) => b.value - a.value);
+}
+
+function ticksPanel() {
+  if (!qb) return '';
+  const all = tickJobs(); if (!all.length && !tickUndo) return '';
+  const count = n => all.filter(j => j.note === n).reduce((s, j) => s + j.lines.length, 0);
+  const q = tickFind.trim().toLowerCase();
+  tickRefs = all.filter(j => j.note === tickTab).map(j => {
+    if (!q || [j.p.ProjectNumber, j.p.ProjectName, j.p.Client].join(' ').toLowerCase().includes(q)) return j;
+    return { ...j, lines: j.lines.filter(l => (l.model + ' ' + l.desc + ' ' + l.vendor).toLowerCase().includes(q)) };
+  }).filter(j => j.lines.length);
+  const btn = (i, n, a, label, tip) => '<button class="btn btn-ghost btn-sm" title="' + tip + '" onclick="event.stopPropagation();tickAnswer(' + i + ',' + n + ',\'' + a + '\')"' + (busy ? ' disabled' : '') + '>' + label + '</button>';
+  const buttons = (i, n) => '<span class="tk-b">' + (tickTab ? btn(i, n, '', 'Put back', 'Back to the list to sort') :
+    btn(i, n, 'coming', 'Coming', 'Ordered, not here yet') + btn(i, n, 'site', 'On site', 'Already at the job, not billed yet') +
+    btn(i, n, 'shop', 'In the shop', 'On our shelf') + btn(i, n, 'never', 'Never ordered', 'Goes back on the order list')) + '</span>';
+  const card = (j, i) => {
+    const open = tickOpenJobs.has(j.id);
+    return '<div class="tk"><div class="tk-h" role="button" tabindex="0" aria-expanded="' + open + '" onclick="tickJob(' + i + ')" onkeydown="if(event.target===this&&(event.key===\'Enter\'||event.key===\' \')){event.preventDefault();tickJob(' + i + ')}">' +
+      '<span class="job-chev">' + (open ? '▾' : '▸') + '</span><span class="tk-n"><b>' + esc(j.p.ProjectNumber || '') + '</b> ' + esc(j.p.Client || j.p.ProjectName || '') +
+      '<div class="mini">' + j.lines.length + ' part' + (j.lines.length === 1 ? '' : 's') + ', about $' + Math.round(j.value).toLocaleString() + (tickTab ? '' : '. The buttons here answer for all of them.') + '</div></span>' + buttons(i, -1) + '</div>' +
+      (open ? j.lines.map((l, n) => '<div class="tk-l"><span class="tk-n"><b>' + esc(l.model) + '</b> × ' + qty(l.have, l.bulk) +
+        '<div class="mini">' + esc(l.desc) + '</div><div class="mini">' + esc(l.vendor || 'no supplier') + '. QuickBooks has ' + (l.item.counted ? l.item.stock.toLocaleString() + ' in stock, ' : 'no count, ') + l.item.onOrder.toLocaleString() + ' on order.</div></span>' + buttons(i, n) + '</div>').join('') : '') + '</div>';
+  };
+  return '<div class="lt' + (ticksOpen ? ' open' : '') + '">' +
+    '<div class="lt-head" onclick="ticksToggle()"><span class="panel-title">Old ticks to sort out</span>' +
+      '<span class="vendor-meta">' + (count('') ? count('') + ' part' + (count('') === 1 ? '' : 's') + ' ticked as ordered in 2026 that QuickBooks can’t find' : 'all sorted') + '</span>' +
+      '<span class="spacer"></span><span style="color:var(--text3);font-size:12px">' + (ticksOpen ? 'hide' : 'sort') + '</span></div>' +
+    '<div class="lt-body"><p class="lt-hint">Each was ticked as ordered, but there is not enough stock or on order in QuickBooks to cover it, and the job has not been billed for it. Say where it is. Open a job to answer part by part.</p>' +
+      '<div class="lt-row">' + TICK_TABS.map(([k, label]) => '<button class="btn btn-sm' + (tickTab === k ? '' : ' btn-ghost') + '" onclick="setTickTab(\'' + k + '\')">' + label + ' ' + count(k) + '</button>').join('') +
+        (tickUndo ? '<button class="btn btn-ghost btn-sm" onclick="tickUndoLast()"' + (busy ? ' disabled' : '') + '>Undo last answer</button>' : '') + '</div>' +
+      '<div class="lt-row"><input id="tickFind" style="flex:1" placeholder="Find a job, client, part or supplier" value="' + esc(tickFind) + '" oninput="setTickFind(this.value)"></div>' +
+      (tickRefs.length ? tickRefs.map(card).join('') : '<p class="lt-hint">Nothing here' + (q ? ' matches that' : '') + '.</p>') +
+    '</div></div>';
+}
+
+function ticksToggle() { ticksOpen = !ticksOpen; render(); }
+function setTickTab(k) { tickTab = k; render(); }
+function setTickFind(v) {
+  tickFind = v; render();
+  const el = document.getElementById('tickFind'); if (el) { el.focus(); el.setSelectionRange(v.length, v.length); }
+}
+function tickJob(i) {
+  const j = tickRefs[i]; if (!j) return;
+  tickOpenJobs.has(j.id) ? tickOpenJobs.delete(j.id) : tickOpenJobs.add(j.id);
+  render();
+}
+
+// n is one part of the job, or -1 for every part shown under it.
+async function tickAnswer(i, n, answer) {
+  const j = tickRefs[i]; if (!j) return;
+  const lines = n < 0 ? j.lines : [j.lines[n]].filter(Boolean);
+  const before = lines.map(l => { const o = ordered.get(l.key); return [l.key, o.qty, o.note || '', o.at || '']; });
+  let low = 0;
+  const changes = lines.map(l => {
+    if (answer === 'never') return [l.key, null];
+    // Already in QuickBooks: the tick would count it a second time.
+    if (answer === 'coming' && l.item.onOrder >= l.have) return [l.key, null];
+    if (answer === 'shop') { if (l.item.stock >= l.have) return [l.key, null]; low++; }
+    // Putting one back makes it an old tick again.
+    return [l.key, markOf(l, l.have), answer, answer ? '' : '2026-12-31T12:00:00Z'];
+  });
+  if (await setMarks(changes)) {
+    tickUndo = before;
+    toast(answer === 'shop' && low ? 'QuickBooks shows fewer than that in stock. Saved under “count is off”.'
+      : (lines.length === 1 ? '✓ ' + lines[0].model : '✓ ' + lines.length + ' parts') + ': ' + ({ coming: 'coming', site: 'on site', shop: 'in the shop', never: 'back on the order list' }[answer] || 'back to sort'));
+  }
+  render();
+}
+async function tickUndoLast() {
+  if (!tickUndo) return;
+  if (await setMarks(tickUndo)) { tickUndo = null; toast('Last answer undone'); }
+  render();
+}
+
 /* ---------- on an estimate, but not on the order ----------
    Product still on a QuickBooks estimate that no D-Tools line was matched to: renamed, swapped by
    hand, or marked Do Not Order. Nothing below asks for it, so it is listed here instead of lost. */
@@ -1416,7 +1541,7 @@ function setAllVendors(open) {
 
      LineKey    "<D-Tools project id>|<model, lower case>"
      Title      the quantity marked ordered, e.g. "12"
-     OrderedAt  when
+     OrderedAt  when (Title can also carry an answer, see "old ticks")
 
    Per job, not per product. Keyed on the product alone, one tick would hide that product
    from every job forever, including jobs approved next month. And the quantity is kept
@@ -1440,7 +1565,7 @@ function parseOrderedQty(t) { const n = parseFloat(t); return Number.isFinite(n)
 async function toggleRow(i, on) {
   const r = rowRefs[i]; if (!r) return;
   if (on) {
-    const prev = r.jobs.map(j => [j.key, ordered.has(j.key) ? ordered.get(j.key).qty : null]);
+    const prev = r.jobs.map(j => { const o = ordered.get(j.key); return o ? [j.key, o.qty, o.note || '', o.at || ''] : [j.key, null]; });
     if (await setMarks(r.jobs.map(j => [j.key, j.full]))) {
       sessionDone.set(r.key, { ...r, done: true, prev });
       toast('✓ Marked ordered' + (r.jobs.length > 1 ? ' on ' + r.jobs.length + ' jobs' : ''));
@@ -1452,17 +1577,18 @@ async function toggleRow(i, on) {
   render();
 }
 
-/* Apply [key, qty] changes; qty null removes the mark. Sent through Graph's $batch, 20
+/* Apply [key, qty, note, at] changes; qty null removes the mark. note (see "old ticks") and at are
+   optional: left out, a mark that already has that quantity is left alone, note and all. Sent through Graph's $batch, 20
    requests at a time, because "Everything ordered" on a 70-line job is 70 writes and
    one request each would take long enough to look broken. */
 async function setMarks(changes) {
-  changes = changes.filter(([k, q]) => {
+  changes = changes.filter(([k, q, note, at]) => {
     const cur = ordered.get(k);
-    return q === null ? !!cur : !(cur && cur.qty === q);
+    return q === null ? !!cur : !(cur && cur.qty === q && (note === undefined || (note === (cur.note || '') && (!at || at === cur.at))));
   });
   if (!changes.length) return true;
   if (usingSample) {
-    for (const [k, q] of changes) q === null ? ordered.delete(k) : ordered.set(k, { id: null, qty: q });
+    for (const [k, q, note, at] of changes) q === null ? ordered.delete(k) : ordered.set(k, { id: null, qty: q, note: note || '', at: at || new Date().toISOString() });
     return true;
   }
   if (busy) { toast('Still saving the last change — try again in a moment', true); return false; }
@@ -1474,20 +1600,21 @@ async function setMarks(changes) {
     const base = '/sites/' + siteId + '/lists/' + lid + '/items';
     const now = new Date().toISOString();
     const json = { 'Content-Type': 'application/json' };
-    const reqs = changes.map(([k, q], n) => {
+    const title = (q, note) => (Number.isFinite(q) ? String(q) : 'all') + (note ? ' ' + note + ', ' + whoAmI() : '');
+    const reqs = changes.map(([k, q, note, at], n) => {
       const cur = ordered.get(k);
       if (q === null) return { id: String(n), method: 'DELETE', url: base + '/' + cur.id };
-      if (cur && cur.id) return { id: String(n), method: 'PATCH', url: base + '/' + cur.id + '/fields', headers: json, body: { Title: String(q), OrderedAt: now } };
-      return { id: String(n), method: 'POST', url: base, headers: json, body: { fields: { Title: String(q), LineKey: k, OrderedAt: now } } };
+      if (cur && cur.id) return { id: String(n), method: 'PATCH', url: base + '/' + cur.id + '/fields', headers: json, body: { Title: title(q, note), OrderedAt: at || now } };
+      return { id: String(n), method: 'POST', url: base, headers: json, body: { fields: { Title: title(q, note), LineKey: k, OrderedAt: at || now } } };
     });
     for (let s = 0; s < reqs.length; s += 20) {
       const res = await graph('POST', '/$batch', { requests: reqs.slice(s, s + 20) });
       if (!res) return false;                        // redirecting to sign in
       for (const r of res.responses || []) {
-        const [k, q] = changes[Number(r.id)];
+        const [k, q, note, at] = changes[Number(r.id)];
         if (r.status >= 200 && r.status < 300) {
           if (q === null) ordered.delete(k);
-          else ordered.set(k, { id: (r.body && r.body.id) || (ordered.get(k) || {}).id, qty: q });
+          else ordered.set(k, { id: (r.body && r.body.id) || (ordered.get(k) || {}).id, qty: q, note: note || '', at: at || now });
         } else failed++;
       }
     }
