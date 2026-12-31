@@ -81,7 +81,6 @@
   }
   .stat-label { font-size: 12px; color: var(--text-mid); }
   .stat.warn .stat-val { color: var(--red); }
-  .stat.money .stat-val { color: var(--accent); }
 
   /* ── Add form ── */
   .add-card {
@@ -105,8 +104,24 @@
     align-items: end;
   }
   .form-row + .form-row { margin-top: 12px; }
-  .form-row.r1 { grid-template-columns: 110px 1fr 1fr 130px 140px; }
-  .form-row.r2 { grid-template-columns: 150px 110px 120px 1fr auto; }
+  .form-row.r1 { grid-template-columns: 140px 130px 90px 200px minmax(120px, 1fr) auto; }
+  .field[hidden] { display: none; }
+  .form-row.r1.no-co { grid-template-columns: 140px 130px 200px minmax(120px, 1fr) auto; }
+  .pick { display: flex; gap: 6px; }
+  .pick button {
+    flex: 1; height: 36px; background: var(--surface2); border: 1px solid var(--border); border-radius: 6px;
+    color: var(--text-mid); font-family: var(--font); font-size: 13px; font-weight: 600; cursor: pointer; white-space: nowrap;
+  }
+  .pick button.on { background: var(--accent); border-color: var(--accent); color: #000; }
+  .job-line { margin-top: 12px; font-size: 13px; color: var(--text-mid); min-height: 20px; }
+  .job-line strong { color: var(--text); }
+  .job-line.bad { color: var(--red); }
+  .pay-pick {
+    background: var(--surface2); border: 1px solid var(--border); border-radius: 6px; color: var(--text);
+    font-family: var(--font); font-size: 12px; padding: 4px 6px;
+  }
+  .pay-pick.ask { border-color: var(--red); color: var(--red); font-weight: 600; }
+  .sub { display: block; font-size: 12px; color: var(--text-dim); }
   .field label {
     display: block;
     font-size: 11px;
@@ -219,20 +234,6 @@
   .type-pill.co { background: var(--co-dim); color: var(--co); }
   .type-pill.proj { background: var(--proj-dim); color: var(--proj); }
 
-  /* phase pill */
-  .phase-pill {
-    font-size: 11px;
-    font-weight: 600;
-    letter-spacing: 0.03em;
-    padding: 3px 9px;
-    border-radius: 20px;
-    white-space: nowrap;
-    background: var(--surface2);
-    color: var(--text-mid);
-    border: 1px solid var(--border);
-  }
-  .phase-none { color: var(--text-dim); font-size: 12px; }
-
   /* notes */
   .note-cell { cursor: text; max-width: 220px; }
   .note-text {
@@ -269,9 +270,6 @@
   .age.fresh { color: var(--text-mid); }
   .age.warn { color: var(--accent); }
   .age.late { color: var(--red); }
-
-  /* amount */
-  .amount { font-weight: 600; font-variant-numeric: tabular-nums; }
 
   /* invoice button */
   .btn-invoice {
@@ -327,7 +325,6 @@
     border-color: rgba(239,68,68,0.3);
   }
   .invoiced td { opacity: 0.45; }
-  .invoiced .amount { text-decoration: line-through; }
   .invoiced-badge {
     font-size: 11px;
     font-weight: 600;
@@ -399,7 +396,7 @@
 
   @media (max-width: 900px) {
     .stats { grid-template-columns: repeat(2, 1fr); }
-    .form-row.r1, .form-row.r2 { grid-template-columns: 1fr 1fr; }
+    .form-row.r1, .form-row.r1.no-co { grid-template-columns: 1fr 1fr; }
     .form-row .btn-add { grid-column: span 2; width: 100%; }
     .note-cell { max-width: none; }
   }
@@ -431,9 +428,9 @@
         <div class="stat-val" id="stat-overdue">—</div>
         <div class="stat-label">Over 5 days old</div>
       </div>
-      <div class="stat money">
-        <div class="stat-val" id="stat-value">—</div>
-        <div class="stat-label">Total pending $</div>
+      <div class="stat warn">
+        <div class="stat-val" id="stat-ask">—</div>
+        <div class="stat-label">Builder jobs, who pays?</div>
       </div>
       <div class="stat">
         <div class="stat-val" id="stat-done">—</div>
@@ -444,57 +441,38 @@
     <!-- Add form -->
     <div class="add-card">
       <h2>Add to queue</h2>
-      <div class="form-row r1">
+      <div class="form-row r1" id="add-row">
         <div class="field">
-          <label>Type</label>
+          <label for="f-type">Type</label>
           <select id="f-type">
-            <option value="CO">Change Order</option>
             <option value="Project">Project</option>
+            <option value="CO">Change Order</option>
           </select>
         </div>
         <div class="field">
-          <label>Client name</label>
-          <input id="f-client" type="text" placeholder="e.g. Harvey Goldman">
-        </div>
-        <div class="field">
-          <label>Project name</label>
-          <input id="f-project" type="text" placeholder="e.g. 732 South Drive">
-        </div>
-        <div class="field">
-          <label>D-Tools # </label>
-          <input id="f-dtnum" type="text" placeholder="e.g. ADVAN-3716">
+          <label for="f-dtnum">D-Tools #</label>
+          <input id="f-dtnum" type="text" placeholder="e.g. 3716" autocomplete="off">
         </div>
         <div class="field" id="co-num-field">
-          <label>CO #</label>
-          <input id="f-conum" type="text" placeholder="e.g. CO-004">
-        </div>
-      </div>
-      <div class="form-row r2">
-        <div class="field">
-          <label>Phase</label>
-          <select id="f-phase"></select>
+          <label for="f-conum">CO #</label>
+          <input id="f-conum" type="text" placeholder="e.g. 4" autocomplete="off">
         </div>
         <div class="field">
-          <label>Amount ($)</label>
-          <input id="f-amount" type="number" min="0" step="0.01" placeholder="0.00">
+          <label>Who pays?</label>
+          <div class="pick" id="f-pays">
+            <button type="button" data-pays="Client" onclick="pickPays('Client')">Client</button>
+            <button type="button" data-pays="Builder" onclick="pickPays('Builder')">Builder</button>
+          </div>
         </div>
-        <div class="field">
-          <label>Sales rep</label>
-          <select id="f-salesrep">
-            <option value="">— Select —</option>
-            <option value="Bruno">Bruno</option>
-            <option value="Lyall">Lyall</option>
-            <option value="Trevor">Trevor</option>
-          </select>
-        </div>
-        <div class="field">
-          <label>Notes</label>
-          <input id="f-notes" type="text" placeholder="e.g. rough-in only, install to follow">
+        <div class="field" id="builder-field">
+          <label for="f-builder">Builder's name</label>
+          <input id="f-builder" type="text" placeholder="e.g. Alair Homes" autocomplete="off">
         </div>
         <div class="field">
           <button class="btn-add" id="btn-add" onclick="addItem()">Add →</button>
         </div>
       </div>
+      <div class="job-line" id="job-line"></div>
     </div>
 
     <!-- Active queue -->
@@ -508,15 +486,12 @@
       <thead>
         <tr>
           <th>Type</th>
-          <th>Client</th>
-          <th>Project</th>
-          <th>Phase</th>
-          <th>In QB</th>
+          <th>Job</th>
           <th>D-Tools #</th>
           <th>CO #</th>
+          <th>Who pays</th>
           <th>Rep</th>
-          <th>Amount</th>
-          <th>Notes</th>
+          <th>In QB</th>
           <th>Added</th>
           <th>Age</th>
           <th></th>
@@ -540,14 +515,11 @@
         <thead>
           <tr>
             <th>Type</th>
-            <th>Client</th>
-            <th>Project</th>
-            <th>Phase</th>
+            <th>Job</th>
             <th>D-Tools #</th>
             <th>CO #</th>
+            <th>Who pays</th>
             <th>Rep</th>
-            <th>Amount</th>
-            <th>Notes</th>
             <th>Added</th>
             <th>Invoiced</th>
             <th>By</th>
@@ -572,24 +544,19 @@ const LIST_NAME   = 'ARTBillingQueue';
 const DROP_WEEKS  = 4; // weeks after invoicing before item drops off
 const WARN_DAYS   = 5; // days before "overdue" highlight kicks in
 
-// Job phases offered in the Phase dropdown. Edit this list to change the options —
-// it drives the form select and nothing else needs touching.
-const PHASES = [
-  'Rough-in',
-  'Trim/Install',
-  'Final',
-  'Service',
-  'Deposit',
-  'Progress billing'
-];
+// Approved D-Tools jobs, written by the project sync. Only read here, to turn a number into a name.
+const JOBS_LIST = 'SchedProjects';
 
 // Columns the tool needs. Checked against the live list on every load and added
 // if missing, so the list schema keeps itself in sync with the code.
 const REQUIRED_COLUMNS = [
-  { name: 'Phase', text: {} },
+  /* Who gets the bill: "Client" or "Builder". The evening job (Art-billing, evening.mjs) reads these two
+     before it makes an estimate, so do not rename them. Builder is the name to bill. */
+  { name: 'WhoPays', text: {} },
+  { name: 'Builder', text: {} },
   { name: 'Notes', text: { allowMultipleLines: true, appendChangesToExistingText: false, linesForEditing: 4 } },
-  /* Pushed is NOT Invoiced. From January a salesman queues a sold job, and Brian's first
-     touch is transferring the estimate into QuickBooks and taking the 10% deposit -- at
+  /* Pushed is NOT Invoiced. From January a salesman queues a sold job, and the first thing
+     that happens is its estimate goes into QuickBooks and the 10% deposit is taken -- at
      which point nothing has been invoiced and nothing has left the shop. Marking that as
      invoiced would count a deposit in "Invoiced this month", so it gets its own flag and
      the entry stays pending until a real invoice goes out. */
@@ -598,20 +565,23 @@ const REQUIRED_COLUMNS = [
   { name: 'PushedBy', text: {} }
 ];
 
-// Users who can mark as invoiced (matched against AD display name)
-const BILLING_USERS = ['Brian Benson', 'Terry Young'];
+// Users who can mark as pushed or invoiced (matched against AD display name)
+const BILLING_USERS = ['Brian Benson', 'Terry Young', 'Trevor Siepman'];
 
-const BILLING_DISPLAY = { 'Brian Benson': 'Brian', 'Terry Young': 'Terry' };
+const BILLING_DISPLAY = { 'Brian Benson': 'Brian', 'Terry Young': 'Terry', 'Trevor Siepman': 'Trevor' };
 
-// Who gets emailed when a rep adds a new item to the queue.
+// The rep on an entry is whoever is signed in, if they sell.
+const SALESMEN = ['Bruno', 'Lyall', 'Trevor'];
+
+// Who gets emailed when someone adds to the queue. Nobody is emailed about their own entry.
 const NOTIFY_EMAILS = [
-  'bbenson@advance.mb.ca',  // Brian
-  'tyoung@advance.mb.ca'    // Terry
+  'tsiepman@advance.mb.ca'  // Trevor
 ];
 
 // ── AUTH ──────────────────────────────────────────────────────────────────────
 let accessToken = null;
 let currentUser = null;
+let currentEmail = '';
 let msalInstance = null;
 
 function getMsalInstance() {
@@ -640,7 +610,7 @@ async function getToken() {
   if (accounts.length > 0) {
     try {
       const r = await instance.acquireTokenSilent({ scopes, account: accounts[0] });
-      return { token: r.accessToken, name: accounts[0].name };
+      return { token: r.accessToken, name: accounts[0].name, email: accounts[0].username };
     } catch(e) {
       // Silent failed, fall through to redirect
     }
@@ -701,6 +671,8 @@ async function getSiteAndList() {
         { name: 'CONum',        text: {} },
         { name: 'Amount',       number: {} },
         { name: 'Notes',        text: { allowMultipleLines: true, appendChangesToExistingText: false, linesForEditing: 4 } },
+        { name: 'WhoPays',      text: {} },
+        { name: 'Builder',      text: {} },
         { name: 'SalesRep',     text: {} },
         { name: 'AddedBy',      text: {} },
         { name: 'Invoiced',     boolean: {} },
@@ -746,16 +718,54 @@ async function ensureColumns() {
   }
 }
 
-async function getItems() {
-  const cutoff = new Date();
-  cutoff.setDate(cutoff.getDate() - DROP_WEEKS * 7);
-  const iso = cutoff.toISOString();
+/* Every page of a list. One page is not enough: ids are handed out in order, so past 500
+   entries a single page would leave out the newest ones. */
+async function allRows(path) {
+  const rows = [];
+  for (let next = path; next; ) {
+    const res = await graph(next);
+    rows.push(...res.value);
+    next = res['@odata.nextLink'] ? res['@odata.nextLink'].replace('https://graph.microsoft.com/v1.0', '') : null;
+  }
+  return rows;
+}
 
-  // Get all pending + recently invoiced
-  const res = await graph(
-    `/sites/${siteId}/lists/${listId}/items?expand=fields&$top=500`
-  );
-  return res.value.map(i => ({ id: i.id, ...i.fields }));
+async function getItems() {
+  return (await allRows(`/sites/${siteId}/lists/${listId}/items?expand=fields&$top=500`)).map(i => ({ id: i.id, ...i.fields }));
+}
+
+// ── D-TOOLS JOBS ──────────────────────────────────────────────────────────────
+let jobs = new Map();       // 'ADVAN-3716' -> { name, client, builder }
+let jobsRead = false;
+
+/* "3716", "advan 3716" and "ADVAN-3716" are all ADVAN-3716. Anything else is ''. */
+function jobNumber(s) {
+  const m = /^\s*(?:ADVAN)?[\s-]*(\d{3,6})\s*$/i.exec(String(s || ''));
+  return m ? 'ADVAN-' + m[1] : '';
+}
+
+/* "4" and "co 4" are CO-4. Anything unusual is kept as typed. */
+function coNumber(s) {
+  const t = String(s || '').trim(), m = /^(?:CO)?[\s-]*(\d+)$/i.exec(t);
+  return m ? 'CO-' + m[1] : t;
+}
+
+// CO-004 and CO-4 are the same change order.
+const sameCO = (a, b) => coNumber(a).replace(/-0+(?=\d)/, '-').toUpperCase() === coNumber(b).replace(/-0+(?=\d)/, '-').toUpperCase();
+
+const realBuilder = s => { const t = String(s || '').trim(); return /^(n\/?a|none|no)$/i.test(t) ? '' : t; };
+
+/* The page still works without this: numbers just show with no names beside them. */
+async function loadJobs() {
+  try {
+    const rows = await allRows(`/sites/${siteId}/lists/${JOBS_LIST}/items?expand=fields(select=Title,ProjectNumber,ProjectName,Client,Builder)&$top=500`);
+    const m = new Map();
+    for (const r of rows) {
+      const f = r.fields || {}, n = jobNumber(f.ProjectNumber || f.Title);
+      if (n) m.set(n, { name: f.ProjectName || '', client: f.Client || '', builder: realBuilder(f.Builder) });
+    }
+    jobs = m; jobsRead = true;
+  } catch(e) { console.warn('Could not read the D-Tools jobs:', e); }
 }
 
 async function createItem(fields) {
@@ -785,11 +795,6 @@ function fmtDate(dateStr) {
   return new Date(dateStr).toLocaleDateString('en-CA', { month: 'short', day: 'numeric' });
 }
 
-function fmtAmount(n) {
-  if (!n && n !== 0) return '—';
-  return '$' + Number(n).toLocaleString('en-CA', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-}
-
 function ageLabel(days) {
   if (days < 1) return { text: 'Today', cls: 'fresh' };
   if (days === 1) return { text: '1 day', cls: 'fresh' };
@@ -807,9 +812,29 @@ function canInvoice() {
   return isBillingUser(currentUser);
 }
 
-function phaseCell(phase) {
-  if (!phase) return '<span class="phase-none">—</span>';
-  return `<span class="phase-pill">${esc(phase)}</span>`;
+/* A builder job with no answer. The evening job will not make its estimate until there is one. */
+function needsAnswer(item) {
+  const job = jobs.get(jobNumber(item.DToolsNum));
+  return item.ItemType === 'Project' && !item.Pushed && !item.WhoPays && !!(job && job.builder);
+}
+
+/* Names come from D-Tools when the entry has none, so a job added before the sync saw it fills in later. */
+function jobCell(item) {
+  const job = jobs.get(jobNumber(item.DToolsNum)) || {};
+  const client = item.ClientName || job.client || '—', project = item.ProjectName || job.name || '';
+  return esc(client) + (project ? `<span class="sub">${esc(project)}</span>` : '');
+}
+
+function paysText(item) {
+  if (!item.WhoPays) return '—';
+  return item.WhoPays === 'Builder' ? 'Builder' + (item.Builder ? `<span class="sub">${esc(item.Builder)}</span>` : '') : 'Client';
+}
+
+function paysCell(item) {
+  const opt = v => `<option value="${v}"${item.WhoPays === v ? ' selected' : ''}>${v}</option>`;
+  return `<select class="pay-pick${needsAnswer(item) ? ' ask' : ''}" aria-label="Who pays" onchange="setPays('${item.id}', this.value)">
+    ${item.WhoPays ? '' : `<option value="" selected>${needsAnswer(item) ? 'Who pays?' : '—'}</option>`}${opt('Client')}${opt('Builder')}
+  </select>${item.WhoPays === 'Builder' && item.Builder ? `<span class="sub">${esc(item.Builder)}</span>` : ''}`;
 }
 
 /* Whether the estimate has been transferred into QuickBooks. Says who and when on hover,
@@ -885,34 +910,24 @@ function validNotifyEmails() {
   return NOTIFY_EMAILS.filter(a => a && a.includes('@') && !/REPLACE/i.test(a));
 }
 
-// Sends a "waiting to be invoiced" email from the signed-in user to the billing team.
+// Tells Trevor a job or change order was added, from the person who added it.
 async function notifyBilling(fields, recipients) {
-  const typeLabel = fields.ItemType === 'CO' ? 'Change order' : 'Project';
-  const who     = fields.AddedBy || currentUser || 'A team member';
-  const client  = fields.ClientName || '—';
-  const project = fields.ProjectName || '—';
-  const amount  = fields.Amount ? fmtAmount(fields.Amount) : '—';
-  const link    = window.location.href.split('?')[0];
-
-  const titlePieces = [client, project].filter(v => v && v !== '—');
-  const subject = `Billing queue: ${typeLabel.toLowerCase()} waiting${titlePieces.length ? ' — ' + titlePieces.join(' / ') : ''}`;
-
-  const row = (lbl, val) => val && val !== '—'
+  const isCO = fields.ItemType === 'CO', what = isCO ? 'change order' : 'project';
+  const link = window.location.href.split('?')[0];
+  const subject = `Billing queue: ${fields.DToolsNum}${isCO ? ' ' + fields.CONum : ''}${fields.ClientName ? ' — ' + fields.ClientName : ''}`;
+  const row = (lbl, val) => val
     ? `<tr><td style="padding:3px 14px 3px 0;color:#666">${lbl}</td><td style="padding:3px 0"><strong>${esc(val)}</strong></td></tr>`
     : '';
 
   const bodyHtml =
     `<div style="font-family:Segoe UI,Arial,sans-serif;font-size:14px;color:#222;line-height:1.5">
-      <p><strong>${esc(who)}</strong> added a <strong>${typeLabel.toLowerCase()}</strong> to the ART billing queue. It's waiting to be invoiced.</p>
+      <p><strong>${esc(fields.AddedBy)}</strong> added a <strong>${what}</strong> to the ART billing queue.</p>
       <table style="border-collapse:collapse;margin:12px 0">
-        ${row('Client', client)}
-        ${row('Project', project)}
-        ${row('Phase', fields.Phase)}
         ${row('D-Tools #', fields.DToolsNum)}
-        ${fields.ItemType === 'CO' ? row('CO #', fields.CONum) : ''}
-        ${row('Amount', amount)}
-        ${row('Sales rep', fields.SalesRep)}
-        ${row('Notes', fields.Notes)}
+        ${isCO ? row('CO #', fields.CONum) : ''}
+        ${row('Client', fields.ClientName)}
+        ${row('Project', fields.ProjectName)}
+        ${row('Who pays', fields.WhoPays === 'Builder' ? 'Builder: ' + fields.Builder : fields.WhoPays)}
       </table>
       <p><a href="${esc(link)}" style="color:#0a66c2;text-decoration:none">Open the billing queue →</a></p>
     </div>`;
@@ -939,7 +954,6 @@ function render() {
 
   // Stats
   const overdue = pending.filter(i => daysSince(i.Created) >= WARN_DAYS);
-  const totalVal = pending.reduce((s, i) => s + (Number(i.Amount) || 0), 0);
   const thisMonth = done.filter(i => {
     const d = new Date(i.InvoicedDate);
     const n = new Date();
@@ -948,7 +962,7 @@ function render() {
 
   document.getElementById('stat-pending').textContent = pending.length;
   document.getElementById('stat-overdue').textContent = overdue.length;
-  document.getElementById('stat-value').textContent = '$' + Math.round(totalVal).toLocaleString('en-CA');
+  document.getElementById('stat-ask').textContent = pending.filter(needsAnswer).length;
   document.getElementById('stat-done').textContent = thisMonth.length;
   document.getElementById('badge-pending').textContent = pending.length;
   document.getElementById('badge-done').textContent = done.length;
@@ -956,7 +970,7 @@ function render() {
   // Pending table
   const pb = document.getElementById('body-pending');
   if (pending.length === 0) {
-    pb.innerHTML = `<tr><td colspan="13"><div class="empty"><strong>Queue is clear</strong>Nothing pending invoice right now.</div></td></tr>`;
+    pb.innerHTML = `<tr><td colspan="10"><div class="empty"><strong>Queue is clear</strong>Nothing pending invoice right now.</div></td></tr>`;
   } else {
     pending.sort((a, b) => new Date(a.Created) - new Date(b.Created));
     pb.innerHTML = pending.map(item => {
@@ -964,23 +978,20 @@ function render() {
       const age = ageLabel(days);
       const isPro = item.ItemType === 'Project';
       return `<tr>
-        <td><span class="type-pill ${isPro ? 'proj' : 'co'}">${item.ItemType}</span></td>
-        <td>${item.ClientName || '—'}</td>
-        <td>${item.ProjectName || '—'}</td>
-        <td>${phaseCell(item.Phase)}</td>
+        <td><span class="type-pill ${isPro ? 'proj' : 'co'}">${esc(item.ItemType)}</span></td>
+        <td class="note-cell">${jobCell(item)}${item.Notes ? `<span onclick="startEditNote(this, '${item.id}')" title="Click to edit">${noteText(item.Notes)}</span>` : ''}</td>
+        <td style="color:var(--text-mid);font-size:12px;white-space:nowrap">${esc(item.DToolsNum || '—')}</td>
+        <td style="color:var(--text-mid);font-size:12px;white-space:nowrap">${esc(item.CONum || '—')}</td>
+        <td>${paysCell(item)}</td>
+        <td style="color:var(--text-mid);font-size:12px">${esc(item.SalesRep || item.AddedBy || '—')}</td>
         <td>${pushedCell(item)}</td>
-        <td style="color:var(--text-mid);font-size:12px">${item.DToolsNum || '—'}</td>
-        <td style="color:var(--text-mid);font-size:12px">${item.CONum || '—'}</td>
-        <td style="color:var(--text-mid);font-size:12px">${item.SalesRep || '—'}</td>
-        <td class="amount">${fmtAmount(item.Amount)}</td>
-        <td class="note-cell" onclick="startEditNote(this, '${item.id}')" title="Click to edit">${noteText(item.Notes)}</td>
         <td style="color:var(--text-mid);font-size:12px">${fmtDate(item.Created)}</td>
         <td><span class="age ${age.cls}">${age.text}</span></td>
-        <td style="display:flex;gap:6px;align-items:center">
+        <td><div style="display:flex;gap:6px;align-items:center">
           ${canInvoice() && !item.Pushed ? `<button class="btn-push" onclick="markPushed('${item.id}')">Pushed to QB</button>` : ''}
           ${canInvoice() ? `<button class="btn-invoice" onclick="markInvoiced('${item.id}')">Mark invoiced</button>` : ''}
-          <button class="btn-delete" onclick="deleteItem('${item.id}', '${(item.ClientName || item.ProjectName || 'this item').replace(/'/g, "\\'")}')">✕</button>
-        </td>
+          <button class="btn-delete" onclick="deleteItem('${item.id}')">✕</button>
+        </div></td>
       </tr>`;
     }).join('');
   }
@@ -988,88 +999,119 @@ function render() {
   // Done table
   const db = document.getElementById('body-done');
   if (done.length === 0) {
-    db.innerHTML = `<tr><td colspan="12"><div class="empty"><strong>Nothing here</strong>Invoiced items appear here for ${DROP_WEEKS} weeks.</div></td></tr>`;
+    db.innerHTML = `<tr><td colspan="9"><div class="empty"><strong>Nothing here</strong>Invoiced items appear here for ${DROP_WEEKS} weeks.</div></td></tr>`;
   } else {
     done.sort((a, b) => new Date(b.InvoicedDate) - new Date(a.InvoicedDate));
     db.innerHTML = done.map(item => {
       const isPro = item.ItemType === 'Project';
       return `<tr class="invoiced">
-        <td><span class="type-pill ${isPro ? 'proj' : 'co'}">${item.ItemType}</span></td>
-        <td>${item.ClientName || '—'}</td>
-        <td>${item.ProjectName || '—'}</td>
-        <td>${phaseCell(item.Phase)}</td>
-        <td style="font-size:12px">${item.DToolsNum || '—'}</td>
-        <td style="font-size:12px">${item.CONum || '—'}</td>
-        <td style="font-size:12px;color:var(--text-mid)">${item.SalesRep || '—'}</td>
-        <td class="amount">${fmtAmount(item.Amount)}</td>
-        <td style="max-width:220px">${noteText(item.Notes)}</td>
+        <td><span class="type-pill ${isPro ? 'proj' : 'co'}">${esc(item.ItemType)}</span></td>
+        <td style="max-width:260px">${jobCell(item)}${item.Notes ? noteText(item.Notes) : ''}</td>
+        <td style="font-size:12px;white-space:nowrap">${esc(item.DToolsNum || '—')}</td>
+        <td style="font-size:12px;white-space:nowrap">${esc(item.CONum || '—')}</td>
+        <td style="font-size:12px">${paysText(item)}</td>
+        <td style="font-size:12px;color:var(--text-mid)">${esc(item.SalesRep || item.AddedBy || '—')}</td>
         <td style="font-size:12px;color:var(--text-dim)">${fmtDate(item.Created)}</td>
         <td><span class="invoiced-badge">✓ ${fmtDate(item.InvoicedDate)}</span></td>
-        <td style="font-size:12px;color:var(--text-mid)">${item.InvoicedBy || '—'}</td>
+        <td style="font-size:12px;color:var(--text-mid)">${esc(item.InvoicedBy || '—')}</td>
       </tr>`;
     }).join('');
   }
 }
 
 // ── ACTIONS ───────────────────────────────────────────────────────────────────
-async function addItem() {
-  const type    = document.getElementById('f-type').value;
-  const client  = document.getElementById('f-client').value.trim();
-  const project = document.getElementById('f-project').value.trim();
-  const dtnum   = document.getElementById('f-dtnum').value.trim();
-  const conum   = document.getElementById('f-conum').value.trim();
-  const amount  = parseFloat(document.getElementById('f-amount').value) || 0;
-  const phase   = document.getElementById('f-phase').value;
-  const notes   = document.getElementById('f-notes').value.trim();
+let pays = '';              // what is picked on the form
+let paysTouched = false;    // picked by hand, so a lookup must not change it
 
-  if (!client && !project) { toast('Enter at least a client or project name.', 'error'); return; }
+function pickPays(v, byHand = true) {
+  pays = v;
+  if (byHand) paysTouched = true;
+  document.querySelectorAll('#f-pays button').forEach(b => {
+    b.classList.toggle('on', b.dataset.pays === v);
+    b.setAttribute('aria-pressed', String(b.dataset.pays === v));
+  });
+  const job = jobs.get(jobNumber(document.getElementById('f-dtnum').value)), box = document.getElementById('f-builder');
+  document.getElementById('builder-field').style.visibility = v === 'Builder' ? 'visible' : 'hidden';
+  if (v === 'Builder' && !box.value.trim() && job && job.builder) box.value = job.builder;
+}
+
+/* Says which job the number is, and picks Client by itself when D-Tools has no builder on it. */
+function showJob() {
+  const typed = document.getElementById('f-dtnum').value.trim(), n = jobNumber(typed), job = jobs.get(n);
+  const line = document.getElementById('job-line');
+  line.className = 'job-line';
+  document.getElementById('f-builder').value = '';
+  if (!paysTouched) pays = '';
+  if (!typed) line.textContent = '';
+  else if (!n) line.textContent = 'Type the job number, like 3716.';
+  else if (!job) line.textContent = jobsRead ? `${n} is not in the approved jobs yet. You can still add it; the name fills in by itself once D-Tools has published it.` : `${n}`;
+  else {
+    line.innerHTML = `<strong>${esc(job.client || 'No client')}</strong> · ${esc(job.name)}${job.builder ? ` · Builder: <strong>${esc(job.builder)}</strong>. Who pays?` : ' · No builder'}`;
+    if (!paysTouched && !job.builder) pays = 'Client';
+  }
+  pickPays(pays, false);
+}
+
+function showType() {
+  const co = document.getElementById('f-type').value === 'CO';
+  document.getElementById('co-num-field').hidden = !co;
+  document.getElementById('add-row').classList.toggle('no-co', !co);
+}
+
+function clearForm() {
+  ['f-dtnum', 'f-conum', 'f-builder'].forEach(id => { document.getElementById(id).value = ''; });
+  pays = ''; paysTouched = false;
+  showJob();
+}
+
+async function addItem() {
+  const type = document.getElementById('f-type').value;
+  const dtnum = jobNumber(document.getElementById('f-dtnum').value);
+  const conum = type === 'CO' ? coNumber(document.getElementById('f-conum').value) : '';
+  const builder = pays === 'Builder' ? document.getElementById('f-builder').value.trim() : '';
+
+  if (!dtnum) { toast('Enter the D-Tools number, like 3716.', 'error'); return; }
+  if (type === 'CO' && !conum) { toast('Enter the change order number.', 'error'); return; }
+  if (!pays) { toast('Pick who pays: client or builder.', 'error'); return; }
+  if (pays === 'Builder' && !builder) { toast('Enter the builder\'s name.', 'error'); return; }
+  if (allItems.some(i => !i.Invoiced && i.ItemType === type && jobNumber(i.DToolsNum) === dtnum && (type !== 'CO' || sameCO(i.CONum, conum)))) {
+    toast(`${dtnum}${conum ? ' ' + conum : ''} is already in the queue. Change who pays on its line below.`, 'error'); return;
+  }
 
   const btn = document.getElementById('btn-add');
   btn.disabled = true;
   btn.textContent = 'Adding…';
 
   try {
+    const job = jobs.get(dtnum) || {}, first = String(currentUser || '').split(' ')[0];
     const fields = {
       ItemType: type,
-      ClientName: client,
-      ProjectName: project,
-      Phase: phase,
+      ClientName: job.client || '',
+      ProjectName: job.name || '',
       DToolsNum: dtnum,
-      CONum: type === 'CO' ? conum : '',
-      Amount: amount,
-      Notes: notes,
-      SalesRep: document.getElementById('f-salesrep').value,
+      CONum: conum,
+      WhoPays: pays,
+      Builder: builder,
+      SalesRep: SALESMEN.includes(first) ? first : '',
       AddedBy: currentUser || 'Unknown',
       Invoiced: false
     };
     const created = await createItem(fields);
     allItems.push({ id: created.id, ...created.fields, Created: new Date().toISOString() });
-
-    // Clear form
-    ['f-client','f-project','f-dtnum','f-conum','f-amount','f-notes'].forEach(id => {
-      document.getElementById(id).value = '';
-    });
-    document.getElementById('f-salesrep').value = '';
-    document.getElementById('f-phase').value = '';
+    clearForm();
     render();
 
-    // Notify the billing team — best-effort, never blocks the add.
+    // The email is a courtesy. The entry is already saved, whatever happens to it.
     let notifyMsg = 'Added to queue.', notifyType = 'success';
-    if (isBillingUser(currentUser)) {
-      // The person adding IS billing — no point emailing themselves.
-    } else {
-      const recipients = validNotifyEmails();
-      if (recipients.length === 0) {
-        notifyMsg = 'Added to queue (billing emails not set — no notice sent).';
-      } else {
-        try {
-          await notifyBilling(fields, recipients);
-          notifyMsg = 'Added — billing team notified ✉';
-        } catch(err) {
-          console.error('Email notify failed:', err);
-          notifyMsg = 'Added to queue (couldn\'t send email notice).';
-          notifyType = 'error';
-        }
+    const recipients = validNotifyEmails().filter(a => a.toLowerCase() !== currentEmail);
+    if (recipients.length) {
+      try {
+        await notifyBilling(fields, recipients);
+        notifyMsg = 'Added, and Trevor was emailed ✉';
+      } catch(err) {
+        console.error('Email notify failed:', err);
+        notifyMsg = 'Added to queue (couldn\'t send the email notice).';
+        notifyType = 'error';
       }
     }
     toast(notifyMsg, notifyType);
@@ -1082,7 +1124,30 @@ async function addItem() {
   btn.textContent = 'Add →';
 }
 
-async function deleteItem(id, label) {
+/* Answers or changes who pays on an entry already in the queue. */
+async function setPays(id, v) {
+  const item = allItems.find(i => i.id === id);
+  if (!item || !v) { render(); return; }
+  const job = jobs.get(jobNumber(item.DToolsNum)) || {};
+  let builder = '';
+  if (v === 'Builder') {
+    builder = (prompt('Which builder gets the bill?', item.Builder || job.builder || '') || '').trim();
+    if (!builder) { render(); return; }
+  }
+  try {
+    await updateItem(id, { WhoPays: v, Builder: builder });
+    item.WhoPays = v; item.Builder = builder;
+    toast('Saved.', 'success');
+  } catch(e) {
+    toast('Who pays didn\'t save. Check connection and try again.', 'error');
+    console.error(e);
+  }
+  render();
+}
+
+async function deleteItem(id) {
+  const it = allItems.find(i => i.id === id) || {};
+  const label = [it.DToolsNum, it.CONum, it.ClientName || it.ProjectName].filter(Boolean).join(' ') || 'this item';
   if (!confirm(`Remove "${label}" from the queue?`)) return;
   try {
     await graph(`/sites/${siteId}/lists/${listId}/items/${id}`, { method: 'DELETE' });
@@ -1120,7 +1185,7 @@ async function markInvoiced(id) {
   }
 }
 
-/* Brian's first touch on a sold job: the estimate is now in QuickBooks. The entry stays in
+/* The first thing that happens to a sold job: its estimate is now in QuickBooks. The entry stays in
    the pending list, because nothing has been invoiced -- see REQUIRED_COLUMNS above. */
 async function markPushed(id) {
   if (!canInvoice()) { toast('You don\'t have permission to update items.', 'error'); return; }
@@ -1153,15 +1218,10 @@ function toggleCompleted() {
   document.getElementById('toggle-label').textContent = showCompleted ? 'Hide' : 'Show';
 }
 
-// Build the Phase dropdown from the PHASES config list
-document.getElementById('f-phase').innerHTML =
-  '<option value="">— Select —</option>' +
-  PHASES.map(p => `<option value="${esc(p)}">${esc(p)}</option>`).join('');
-
-// Toggle CO # field visibility
-document.getElementById('f-type').addEventListener('change', function() {
-  document.getElementById('co-num-field').style.opacity = this.value === 'CO' ? '1' : '0.3';
-});
+document.getElementById('f-type').addEventListener('change', showType);
+document.getElementById('f-dtnum').addEventListener('input', () => { paysTouched = false; showJob(); });
+showType();
+showJob();
 
 // ── TOAST ─────────────────────────────────────────────────────────────────────
 function toast(msg, type = '') {
@@ -1184,6 +1244,7 @@ async function init() {
     const auth = await getToken();
     accessToken = auth.token;
     currentUser = auth.name;
+    currentEmail = String(auth.email || '').toLowerCase();
     setSyncStatus(true, `Signed in as ${currentUser}`);
   } catch(e) {
     setSyncStatus(false, 'Sign-in failed');
@@ -1194,7 +1255,8 @@ async function init() {
 
   try {
     await getSiteAndList();
-    allItems = await getItems();
+    [allItems] = await Promise.all([getItems(), loadJobs()]);
+    showJob();
     setSyncStatus(true, `Signed in as ${currentUser}`);
   } catch(e) {
     setSyncStatus(false, 'SharePoint error');
@@ -1209,8 +1271,10 @@ async function init() {
 // Auto-refresh every 2 minutes
 setInterval(async () => {
   if (!siteId || !listId) return;
+  // Redrawing would throw away a note or a choice somebody is in the middle of.
+  if (document.activeElement && document.activeElement.closest('.queue-table textarea, .queue-table select')) return;
   try {
-    allItems = await getItems();
+    [allItems] = await Promise.all([getItems(), loadJobs()]);
     render();
     setSyncStatus(true, `Signed in as ${currentUser} · Updated ${new Date().toLocaleTimeString('en-CA', {hour:'2-digit',minute:'2-digit'})}`);
   } catch(e) {}
