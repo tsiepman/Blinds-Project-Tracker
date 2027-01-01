@@ -29,6 +29,12 @@
   button:disabled { opacity: .5; cursor: default; }
   button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   .none { color: var(--text-mid); border: 1px dashed var(--border); border-radius: var(--radius); padding: 14px 16px; }
+  .monday { font-size: 20px; border-top: 1px solid var(--border); padding-top: 24px; margin: 40px 0 18px; }
+  .lvl { display: inline-block; font-size: 12px; font-weight: 700; border: 1px solid var(--border); border-radius: 6px; padding: 1px 7px; margin-bottom: 4px; color: var(--text-mid); }
+  .lvl.d90 { color: var(--red); border-color: var(--red); }
+  .lvl.d60 { color: var(--yellow); border-color: var(--yellow); }
+  .who details { font-size: 13px; color: var(--text-mid); margin-top: 4px; }
+  .who summary { cursor: pointer; padding: 6px 0; }
   .signin { text-align: center; padding: 60px 0; }
   .signin button { margin-top: 16px; }
 </style>
@@ -58,7 +64,7 @@ const SCOPES = ['https://graph.microsoft.com/Sites.ReadWrite.All', 'offline_acce
 const LIST = 'MorningList', ROW = '_data';
 const DEMO = new URLSearchParams(location.search).has('demo');
 
-let app_ = null, base = '', data = null, ticks = new Map(), busy = false, failed = '';
+let app_ = null, base = '', data = null, pending = null, ticks = new Map(), busy = false, failed = '';
 
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const money = n => '$' + Number(n || 0).toLocaleString('en-CA', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -67,7 +73,7 @@ const dayText = d => d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2
 const nice = s => { const [y, m, d] = String(s || '').slice(0, 10).split('-').map(Number); return y ? new Date(y, m - 1, d).toLocaleDateString('en-CA', { month: 'long', day: 'numeric' }) : ''; };
 
 async function init() {
-  if (DEMO) { data = demo(); render(); return; }
+  if (DEMO) { data = demo(); pending = data.pending; render(); return; }
   app_ = new msal.PublicClientApplication({
     auth: { clientId: CLIENT_ID, authority: 'https://login.microsoftonline.com/' + TENANT_ID, redirectUri: location.href.split('?')[0].split('#')[0] },
     cache: { cacheLocation: 'localStorage' },
@@ -97,11 +103,12 @@ async function load() {
     const rows = [];
     for (let u = base + '?expand=fields&$top=999'; u;) { const d = await graph('GET', u); rows.push(...d.value); u = (d['@odata.nextLink'] || '').replace('https://graph.microsoft.com/v1.0', ''); }
     rows.sort((a, b) => Number(a.id) - Number(b.id));
-    ticks = new Map(); data = null;
+    ticks = new Map(); data = null; pending = null;
     for (const r of rows) {
       const f = r.fields || {};
-      if (f.Title === '_before') continue;      // what Advance billed on older jobs, for the morning job
       if (f.Title === ROW) { data = JSON.parse(f.Data || 'null'); continue; }
+      if (f.Title === '_pending') { pending = JSON.parse(f.Data || 'null'); continue; }
+      if (String(f.Title).startsWith('_')) continue;      // kept for the morning job
       ticks.set(f.Title, { value: f.Data || '', day: dayText(new Date(r.createdDateTime)), by: ((r.createdBy || {}).user || {}).displayName || '' });
     }
     render();
@@ -132,6 +139,38 @@ const warn = t => t ? '<em>' + esc(t) + '</em>' : '';
 const jobLine = r => [r.job, r.name].filter(Boolean).join(' · ');
 const section = (title, how, rows, none) => '<section><h2>' + title + ' <span>' + rows.length + '</span></h2><p class="how">' + how + '</p>' + (rows.length ? rows.join('') : '<div class="none">' + none + '</div>') + '</section>';
 
+const daysAgo = s => { const [y, m, d] = s.split('-').map(Number), n = new Date(); return Math.round((new Date(n.getFullYear(), n.getMonth(), n.getDate(), 12) - new Date(y, m - 1, d, 12)) / 86400000); };
+const full = s => { const [y, m, d] = s.split('-').map(Number); return new Date(y, m - 1, d).toLocaleDateString('en-CA', { month: 'long', day: 'numeric', year: 'numeric' }); };
+
+/* Overdue clients. 30 days: Brian reminds. 60: the salesman calls. 90: Trevor decides, no new work until then. */
+function lateRow(r) {
+  const who = r.reps.length ? r.reps.join(' and ') : '';
+  const what = { 90: ['Over 90 days', 'Trevor decides. No new work until then.', 'Trevor knows'], 60: ['Over 60 days', 'Ask ' + (r.reps.filter(n => /^(Bruno|Lyall)/.test(n)).join(' and ') || 'Bruno or Lyall') + ' to call.', 'Passed on'], 30: ['Over 30 days', 'Send a reminder from your own email.', 'Reminded'] }[r.level];
+  const lines = ['<span class="lvl d' + r.level + '">' + what[0] + '</span>', small(what[1]),
+    small((r.bills.length === 1 ? '1 bill, ' : r.bills.length + ' bills, the oldest ') + r.oldest + ' days old' + (r.worst !== r.amount ? ' · ' + money(r.worst) + ' of it over ' + r.level + ' days' : '') + (who ? ' · sold by ' + who : '')),
+    warn(r.credit ? 'They also have ' + money(r.credit) + ' recorded in QuickBooks that is not on a bill. Check that first.' : ''),
+    '<details><summary>Show the bills</summary>' + r.bills.map(b => small([b.doc, b.job, full(b.day), money(b.amount)].filter(Boolean).join(' · '))).join('') + '</details>'];
+  return row(r, r.client, lines, [[what[2], 'done', 1]]);
+}
+/* Pending change orders. D-Tools does not send these out, so they are read from its home page by hand.
+   Sorted lasts until the list is read again: if D-Tools still says pending then, it comes back. */
+const coKey = r => 'co|' + r.job + '|' + r.co;
+const coOpen = r => !state({ key: coKey(r) + '|' + data.week }) && !(state({ key: coKey(r) }) && ticks.get(coKey(r)).day >= pending.day);
+function coRow(r) {
+  const key = coKey(r);
+  return '<div class="row"><div class="who"><b>' + esc(r.client) + '</b>' + small(r.job + ' · ' + r.name) + small('Change order ' + r.co + ' · ' + r.rep + (r.made ? ' · written ' + full(r.made) : '')) + warn(r.note) + '</div><div class="amt">' + (r.amount < 0 ? '-' + money(-r.amount) : money(r.amount)) + '</div><div class="btns">' +
+    [['Passed on', key + '|' + data.week, 1], ['Sorted', key, 0]].map(([t, k, main]) => '<button' + (main ? ' class="main"' : '') + (busy ? ' disabled' : '') + ' data-key="' + esc(k) + '" data-value="done">' + t + '</button>').join('') + '</div></div>';
+}
+function monday() {
+  if (!data.late) return '';
+  const late = data.late.filter(r => !state(r)), cos = pending ? pending.rows.filter(coOpen) : [];
+  return '<h2 class="monday">Every Monday</h2>' +
+    section('Overdue clients', 'Bills and payment requests over 30 days. A button hides the client until next Monday. They drop off once the money is in QuickBooks and on the bill.' + (late.length ? ' Total ' + money(late.reduce((n, r) => n + r.amount, 0)) + '.' : ''),
+      late.map(lateRow), data.late.length ? 'All done until next Monday.' : 'Nobody is overdue.') +
+    (pending ? section('Change orders still pending', 'Before tax. Ask the salesman if the client said yes. Passed on hides it until next Monday. Press Sorted once it is approved or dropped. Read from D-Tools ' + nice(pending.day) + '.',
+      (daysAgo(pending.day) > 8 ? ['<div class="bar">This list is ' + daysAgo(pending.day) + ' days old. Ask Trevor to have it read again.</div>'] : []).concat(cos.map(coRow)), 'None.').replace(/(Change orders still pending <span>)\d+/, '$1' + cos.length) : '');
+}
+
 function render() {
   const app = document.getElementById('app');
   if (!data) { app.innerHTML = '<div class="bar">The first list has not been made yet.</div>'; return; }
@@ -152,7 +191,8 @@ function render() {
     section('Asked, waiting for the money', 'It drops off once the payment is in QuickBooks with the D-Tools number.',
       waiting.map(r => row(r, r.client, [small(jobLine(r)), small('Asked ' + nice(ticks.get(r.key).day)), ''], [['Already paid', 'paid'], ['Undo', '']])), 'Nothing waiting.') +
     section('Payments with no job', 'Recorded in QuickBooks, but there is no D-Tools number on it. Add the number to the payment\'s memo.',
-      data.loose.map(r => row(r, r.client, [small('Recorded ' + nice(r.day))], [])), 'Every payment has a job.');
+      data.loose.map(r => row(r, r.client, [small('Recorded ' + nice(r.day))], [])), 'Every payment has a job.') +
+    monday();
 }
 document.getElementById('app').addEventListener('click', e => { const b = e.target.closest('button[data-key]'); if (b) tick(b.dataset.key, b.dataset.value); });
 
@@ -163,6 +203,11 @@ function demo() {
       { key: 'a3', client: 'Pretend, Jo', job: 'ADVAN-9006', name: 'Cinema', stage: 'Rough-in done', upTo: 35, total: 90000, amount: 31500, day: '2027-01-06', carried: true, atAdvance: 0, hold: true, note: 'HOLD. Do not ask until Trevor says.' }],
     bills: [{ key: 'b1', client: 'Test, Lee', job: 'ADVAN-9003', name: 'Service call', invoice: 'ADVAN-9003-P1', amount: 240.5, day: '2027-01-06' }],
     ten: [{ key: 't1', client: 'Made Up Homes', job: 'ADVAN-9004', name: 'Show home', rep: 'Bruno', amount: 3100, day: '2027-01-04', sent: true }, { key: 't2', client: 'Nobody, Sam', job: 'ADVAN-9005', name: 'Shades', rep: 'Lyall', amount: 0, day: '2027-01-06', sent: false }],
+    week: 'demo',
+    late: [{ key: 'd1', client: 'Overdue, Max', amount: 4200, worst: 3100, level: 90, oldest: 104, reps: ['Bruno'], credit: 500, bills: [{ doc: 'IN100001', job: 'ADVAN-9007', day: '2026-09-19', amount: 3100 }, { doc: 'IN100002', job: '', day: '2026-11-20', amount: 1100 }] },
+      { key: 'd2', client: 'Later, Jan', amount: 900, worst: 900, level: 60, oldest: 71, reps: ['Lyall'], credit: 0, bills: [{ doc: 'IN100003', job: 'ADVAN-9008', day: '2026-10-22', amount: 900 }] },
+      { key: 'd3', client: 'Slow, Ali', amount: 5000, worst: 5000, level: 30, oldest: 33, reps: [], credit: 0, bills: [{ doc: 'Payment request', job: 'ADVAN-9009', day: '2026-11-29', amount: 5000 }] }],
+    pending: { day: dayText(new Date()), rows: [{ client: 'Example, Pat', job: 'ADVAN-9001', name: 'Lake house', co: 2, amount: 1800, rep: 'Bruno', made: '2026-12-01', note: '' }, { client: 'Sample, Kim', job: 'ADVAN-9002', name: 'Theater', co: 1, amount: -450, rep: 'Lyall', made: '2026-11-12', note: 'Not yet, Bruno said December 31.' }] },
     loose: [{ key: 'l1', client: 'Example, Pat', amount: 400, day: '2027-01-06' }] };
 }
 init().catch(e => { console.error(e); document.getElementById('app').innerHTML = '<div class="bar bad">Sign-in didn\'t work. Reload the page to try again.</div>'; });
