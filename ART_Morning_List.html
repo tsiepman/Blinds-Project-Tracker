@@ -100,6 +100,7 @@ async function load() {
     ticks = new Map(); data = null;
     for (const r of rows) {
       const f = r.fields || {};
+      if (f.Title === '_before') continue;      // what Advance billed on older jobs, for the morning job
       if (f.Title === ROW) { data = JSON.parse(f.Data || 'null'); continue; }
       ticks.set(f.Title, { value: f.Data || '', day: dayText(new Date(r.createdDateTime)), by: ((r.createdBy || {}).user || {}).displayName || '' });
     }
@@ -136,19 +137,20 @@ function render() {
   if (!data) { app.innerHTML = '<div class="bar">The first list has not been made yet.</div>'; return; }
   const today = dayText(new Date()), wd = new Date().getDay(), late = data.day < today && wd >= 1 && wd <= 5;
   const ask = data.ask.filter(r => !state(r)), waiting = data.ask.filter(r => state(r) === 'asked');
-  const askLines = r => [small(jobLine(r)), small(r.stage + ' ' + nice(r.day) + ' · ' + r.pct + '% of ' + money(r.total)), warn(r.carried ? 'Started at Advance. Check what they already paid before you ask.' : '')];
+  const askLines = r => [small(jobLine(r)), small(r.stage + ' ' + nice(r.day) + (r.unknown ? '' : ' · brings them to ' + r.upTo + '% of ' + money(r.total))),
+    small(r.atAdvance ? 'Already billed or paid at Advance: ' + money(r.atAdvance) : ''), warn(r.unknown ? 'Started at Advance, and there is no record of what was billed. Ask Trevor for the amount.' : r.note)];
   app.innerHTML =
     (failed ? '<div class="bar bad" role="alert">' + failed + '</div>' : '') +
     (late ? '<div class="bar">Today\'s list isn\'t here yet. This is the one from ' + nice(data.day) + '.</div>' : '') +
     '<p class="when">List from ' + nice(data.day) + (DEMO ? ' · made-up examples' : '') + '</p>' +
     section('Ask for payment', 'Send a payment request from your own email. Not a QuickBooks invoice.',
-      ask.map(r => row(r, r.client, askLines(r), [['Asked', 'asked', 1], ['Already paid', 'paid']])), 'Nobody to ask today.') +
+      ask.map(r => row(r.hold ? { ...r, amount: 0 } : r, r.client, askLines(r), r.hold ? [] : [['Asked', 'asked', 1], ['Already paid', 'paid']])), 'Nobody to ask today.') +
     section('One-day bills to email', 'Check the invoice in QuickBooks, save it as a PDF and email it yourself.',
       data.bills.filter(r => !state(r)).map(r => row(r, r.client, [small(jobLine(r)), small('Invoice ' + r.invoice + ' · ' + nice(r.day))], [['Emailed', 'sent', 1]])), 'No bills to email.') +
     section('No 10% yet', 'Bruno or Lyall asks for it. It drops off once the payment is in QuickBooks.',
       data.ten.filter(r => !state(r)).map(r => row(r, r.client, [small(jobLine(r)), small('Approved ' + nice(r.day) + (r.rep ? ' · ' + r.rep : '')), warn(r.sent ? '' : 'Not in QuickBooks yet, so no amount.')], [['Not needed', 'skip']])), 'Every new job has its 10%.') +
     section('Asked, waiting for the money', 'It drops off once the payment is in QuickBooks with the D-Tools number.',
-      waiting.map(r => row(r, r.client, [small(jobLine(r)), small('Asked ' + nice(ticks.get(r.key).day)), warn(r.carried ? 'Started at Advance. Press Already paid when the money is in.' : '')], [['Already paid', 'paid'], ['Undo', '']])), 'Nothing waiting.') +
+      waiting.map(r => row(r, r.client, [small(jobLine(r)), small('Asked ' + nice(ticks.get(r.key).day)), ''], [['Already paid', 'paid'], ['Undo', '']])), 'Nothing waiting.') +
     section('Payments with no job', 'Recorded in QuickBooks, but there is no D-Tools number on it. Add the number to the payment\'s memo.',
       data.loose.map(r => row(r, r.client, [small('Recorded ' + nice(r.day))], [])), 'Every payment has a job.');
 }
@@ -156,8 +158,9 @@ document.getElementById('app').addEventListener('click', e => { const b = e.targ
 
 function demo() {
   return { day: dayText(new Date()),
-    ask: [{ key: 'a1', client: 'Example, Pat', job: 'ADVAN-9001', name: 'Lake house', stage: 'Rough-in done', pct: 25, total: 20000, amount: 5000, day: '2027-01-05' },
-      { key: 'a2', client: 'Sample, Kim', job: 'ADVAN-9002', name: 'Theater', stage: 'Install done', pct: 60, total: 12000, amount: 7200, day: '2027-01-06', carried: true }],
+    ask: [{ key: 'a1', client: 'Example, Pat', job: 'ADVAN-9001', name: 'Lake house', stage: 'Rough-in done', upTo: 35, total: 20000, amount: 5000, day: '2027-01-05' },
+      { key: 'a2', client: 'Sample, Kim', job: 'ADVAN-9002', name: 'Theater', stage: 'Install done', upTo: 95, total: 12000, amount: 6400, day: '2027-01-06', carried: true, atAdvance: 5000, note: '' },
+      { key: 'a3', client: 'Pretend, Jo', job: 'ADVAN-9006', name: 'Cinema', stage: 'Rough-in done', upTo: 35, total: 90000, amount: 31500, day: '2027-01-06', carried: true, atAdvance: 0, hold: true, note: 'HOLD. Do not ask until Trevor says.' }],
     bills: [{ key: 'b1', client: 'Test, Lee', job: 'ADVAN-9003', name: 'Service call', invoice: 'ADVAN-9003-P1', amount: 240.5, day: '2027-01-06' }],
     ten: [{ key: 't1', client: 'Made Up Homes', job: 'ADVAN-9004', name: 'Show home', rep: 'Bruno', amount: 3100, day: '2027-01-04', sent: true }, { key: 't2', client: 'Nobody, Sam', job: 'ADVAN-9005', name: 'Shades', rep: 'Lyall', amount: 0, day: '2027-01-06', sent: false }],
     loose: [{ key: 'l1', client: 'Example, Pat', amount: 400, day: '2027-01-06' }] };
