@@ -1,0 +1,168 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>ART — Morning List</title>
+<link rel="stylesheet" href="art-theme.css">
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { background: var(--bg); color: var(--text); font-family: var(--font); font-size: 15px; min-height: 100vh; }
+  header { background: var(--surface); border-bottom: 1px solid var(--border); padding: 12px 20px; display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+  main { max-width: 900px; margin: 0 auto; padding: 24px 20px 60px; }
+  .when { color: var(--text-mid); font-size: 13px; margin-bottom: 20px; }
+  .bar { border: 1px solid var(--yellow); background: var(--yellow-dim); color: var(--yellow); border-radius: var(--radius); padding: 12px 14px; margin-bottom: 20px; }
+  .bar.bad { border-color: var(--red); background: var(--red-dim); color: var(--red); font-weight: 700; }
+  section { margin-bottom: 32px; }
+  h2 { font-size: 17px; margin-bottom: 2px; }
+  h2 span { color: var(--accent); }
+  .how { color: var(--text-mid); font-size: 13px; margin-bottom: 10px; }
+  .row { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 14px 16px; margin-bottom: 8px; display: flex; gap: 14px; align-items: center; flex-wrap: wrap; }
+  .who { flex: 1 1 300px; min-width: 0; }
+  .who b { display: block; font-size: 15px; }
+  .who small { color: var(--text-mid); font-size: 13px; line-height: 1.5; display: block; }
+  .who em { color: var(--yellow); font-style: normal; font-size: 13px; }
+  .amt { font-size: 18px; font-weight: 700; white-space: nowrap; }
+  .btns { display: flex; gap: 8px; }
+  button { font: inherit; font-size: 14px; font-weight: 600; min-height: 40px; padding: 0 14px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface2); color: var(--text); cursor: pointer; }
+  button.main { background: var(--accent-deep); border-color: var(--accent-deep); color: var(--on-accent); }
+  button:disabled { opacity: .5; cursor: default; }
+  button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .none { color: var(--text-mid); border: 1px dashed var(--border); border-radius: var(--radius); padding: 14px 16px; }
+  .signin { text-align: center; padding: 60px 0; }
+  .signin button { margin-top: 16px; }
+</style>
+<script src="https://cdn.jsdelivr.net/npm/@azure/msal-browser@3.28.1/lib/msal-browser.min.js"></script>
+</head>
+<body>
+<header>
+  <div class="art-mark"><div class="art-mark-row"><span class="art-mark-box">ART</span><span class="art-mark-name">Morning List</span></div></div>
+  <a class="art-back" href="index.html">← All tools</a>
+</header>
+<main id="app"><p class="when">Loading…</p></main>
+
+<script>
+/* ART Morning List: who Brian asks for money today, and which one-day bills to email.
+
+   The list is worked out early each weekday by morning.mjs in the billing repo and saved in the
+   SharePoint list MorningList, row "_data". This page reads it and keeps what was ticked in the same
+   list, one row per tick. It never talks to QuickBooks and never emails anyone.
+
+   MorningList must be open to Trevor and Brian only. This page does not create it, because a list made
+   by a page is open to everybody on the site. */
+
+const TENANT_ID = '2e6ff905-d709-43db-94a5-c11d318118ee';
+const CLIENT_ID = '7b0d92bf-6e34-497e-9938-7860ba268631';
+const SITE = '/sites/advanceelectronics.sharepoint.com:/sites/ART43';
+const SCOPES = ['https://graph.microsoft.com/Sites.ReadWrite.All', 'offline_access'];
+const LIST = 'MorningList', ROW = '_data';
+const DEMO = new URLSearchParams(location.search).has('demo');
+
+let app_ = null, base = '', data = null, ticks = new Map(), busy = false, failed = '';
+
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const money = n => '$' + Number(n || 0).toLocaleString('en-CA', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+// Local date parts. toISOString would say tomorrow every evening.
+const dayText = d => d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+const nice = s => { const [y, m, d] = String(s || '').slice(0, 10).split('-').map(Number); return y ? new Date(y, m - 1, d).toLocaleDateString('en-CA', { month: 'long', day: 'numeric' }) : ''; };
+
+async function init() {
+  if (DEMO) { data = demo(); render(); return; }
+  app_ = new msal.PublicClientApplication({
+    auth: { clientId: CLIENT_ID, authority: 'https://login.microsoftonline.com/' + TENANT_ID, redirectUri: location.href.split('?')[0].split('#')[0] },
+    cache: { cacheLocation: 'localStorage' },
+  });
+  await app_.initialize();
+  await app_.handleRedirectPromise();
+  if (!app_.getAllAccounts().length) return signInPage();
+  await load();
+}
+function signInPage() { document.getElementById('app').innerHTML = '<div class="signin"><h2>Sign in to see the morning list</h2><button class="main" onclick="signIn()">Sign in</button></div>'; }
+function signIn() { app_.loginRedirect({ scopes: SCOPES }); }
+
+async function graph(method, path, body) {
+  const account = app_.getAllAccounts()[0];
+  let t;
+  try { t = (await app_.acquireTokenSilent({ scopes: SCOPES, account })).accessToken; }
+  catch { await app_.acquireTokenRedirect({ scopes: SCOPES, account }); return new Promise(() => {}); }
+  const res = await fetch('https://graph.microsoft.com/v1.0' + path, { method,
+    headers: { Authorization: 'Bearer ' + t, 'Content-Type': 'application/json' }, ...(body ? { body: JSON.stringify(body) } : {}) });
+  if (!res.ok) { const e = new Error(method + ' -> ' + res.status); e.status = res.status; console.error(e, await res.text()); throw e; }
+  return res.status === 204 ? null : res.json();
+}
+
+async function load() {
+  try {
+    if (!base) { const s = await graph('GET', SITE); base = '/sites/' + s.id + '/lists/' + LIST + '/items'; }
+    const rows = [];
+    for (let u = base + '?expand=fields&$top=999'; u;) { const d = await graph('GET', u); rows.push(...d.value); u = (d['@odata.nextLink'] || '').replace('https://graph.microsoft.com/v1.0', ''); }
+    rows.sort((a, b) => Number(a.id) - Number(b.id));
+    ticks = new Map(); data = null;
+    for (const r of rows) {
+      const f = r.fields || {};
+      if (f.Title === ROW) { data = JSON.parse(f.Data || 'null'); continue; }
+      ticks.set(f.Title, { value: f.Data || '', day: dayText(new Date(r.createdDateTime)), by: ((r.createdBy || {}).user || {}).displayName || '' });
+    }
+    render();
+  } catch (e) {
+    const app = document.getElementById('app');
+    app.innerHTML = '<div class="bar bad">' + (e.status === 403 || e.status === 404 ? 'You don\'t have access to this list. It is for Trevor and Brian only.' : 'Could not load the list. Check your connection and reload the page.') + '</div>';
+  }
+}
+
+/* Saved first, shown second. If it did not save, the row stays where it was and a red bar says so. */
+async function tick(key, value) {
+  if (busy) return;
+  busy = true; failed = ''; render();
+  try {
+    if (!DEMO) await graph('POST', base, { fields: { Title: key, Data: value } });
+    ticks.set(key, { value, day: dayText(new Date()), by: '' });
+  } catch (e) { failed = 'NOT SAVED. Check your connection and press the button again.'; }
+  busy = false; render();
+}
+
+const state = r => (ticks.get(r.key) || {}).value || '';
+function row(r, title, lines, buttons) {
+  return '<div class="row"><div class="who"><b>' + esc(title) + '</b>' + lines.filter(Boolean).join('') + '</div><div class="amt">' + (r.amount ? money(r.amount) : '') + '</div><div class="btns">' +
+    buttons.map(([text, value, main]) => '<button' + (main ? ' class="main"' : '') + (busy ? ' disabled' : '') + ' data-key="' + esc(r.key) + '" data-value="' + value + '">' + text + '</button>').join('') + '</div></div>';
+}
+const small = t => t ? '<small>' + esc(t) + '</small>' : '';
+const warn = t => t ? '<em>' + esc(t) + '</em>' : '';
+const jobLine = r => [r.job, r.name].filter(Boolean).join(' · ');
+const section = (title, how, rows, none) => '<section><h2>' + title + ' <span>' + rows.length + '</span></h2><p class="how">' + how + '</p>' + (rows.length ? rows.join('') : '<div class="none">' + none + '</div>') + '</section>';
+
+function render() {
+  const app = document.getElementById('app');
+  if (!data) { app.innerHTML = '<div class="bar">The first list has not been made yet.</div>'; return; }
+  const today = dayText(new Date()), wd = new Date().getDay(), late = data.day < today && wd >= 1 && wd <= 5;
+  const ask = data.ask.filter(r => !state(r)), waiting = data.ask.filter(r => state(r) === 'asked');
+  const askLines = r => [small(jobLine(r)), small(r.stage + ' ' + nice(r.day) + ' · ' + r.pct + '% of ' + money(r.total)), warn(r.carried ? 'Started at Advance. Check what they already paid before you ask.' : '')];
+  app.innerHTML =
+    (failed ? '<div class="bar bad" role="alert">' + failed + '</div>' : '') +
+    (late ? '<div class="bar">Today\'s list isn\'t here yet. This is the one from ' + nice(data.day) + '.</div>' : '') +
+    '<p class="when">List from ' + nice(data.day) + (DEMO ? ' · made-up examples' : '') + '</p>' +
+    section('Ask for payment', 'Send a payment request from your own email. Not a QuickBooks invoice.',
+      ask.map(r => row(r, r.client, askLines(r), [['Asked', 'asked', 1], ['Already paid', 'paid']])), 'Nobody to ask today.') +
+    section('One-day bills to email', 'Check the invoice in QuickBooks, save it as a PDF and email it yourself.',
+      data.bills.filter(r => !state(r)).map(r => row(r, r.client, [small(jobLine(r)), small('Invoice ' + r.invoice + ' · ' + nice(r.day))], [['Emailed', 'sent', 1]])), 'No bills to email.') +
+    section('No 10% yet', 'Bruno or Lyall asks for it. It drops off once the payment is in QuickBooks.',
+      data.ten.filter(r => !state(r)).map(r => row(r, r.client, [small(jobLine(r)), small('Approved ' + nice(r.day) + (r.rep ? ' · ' + r.rep : '')), warn(r.sent ? '' : 'Not in QuickBooks yet, so no amount.')], [['Not needed', 'skip']])), 'Every new job has its 10%.') +
+    section('Asked, waiting for the money', 'It drops off once the payment is in QuickBooks with the D-Tools number.',
+      waiting.map(r => row(r, r.client, [small(jobLine(r)), small('Asked ' + nice(ticks.get(r.key).day)), warn(r.carried ? 'Started at Advance. Press Already paid when the money is in.' : '')], [['Already paid', 'paid'], ['Undo', '']])), 'Nothing waiting.') +
+    section('Payments with no job', 'Recorded in QuickBooks, but there is no D-Tools number on it. Add the number to the payment\'s memo.',
+      data.loose.map(r => row(r, r.client, [small('Recorded ' + nice(r.day))], [])), 'Every payment has a job.');
+}
+document.getElementById('app').addEventListener('click', e => { const b = e.target.closest('button[data-key]'); if (b) tick(b.dataset.key, b.dataset.value); });
+
+function demo() {
+  return { day: dayText(new Date()),
+    ask: [{ key: 'a1', client: 'Example, Pat', job: 'ADVAN-9001', name: 'Lake house', stage: 'Rough-in done', pct: 25, total: 20000, amount: 5000, day: '2027-01-05' },
+      { key: 'a2', client: 'Sample, Kim', job: 'ADVAN-9002', name: 'Theater', stage: 'Install done', pct: 60, total: 12000, amount: 7200, day: '2027-01-06', carried: true }],
+    bills: [{ key: 'b1', client: 'Test, Lee', job: 'ADVAN-9003', name: 'Service call', invoice: 'ADVAN-9003-P1', amount: 240.5, day: '2027-01-06' }],
+    ten: [{ key: 't1', client: 'Made Up Homes', job: 'ADVAN-9004', name: 'Show home', rep: 'Bruno', amount: 3100, day: '2027-01-04', sent: true }, { key: 't2', client: 'Nobody, Sam', job: 'ADVAN-9005', name: 'Shades', rep: 'Lyall', amount: 0, day: '2027-01-06', sent: false }],
+    loose: [{ key: 'l1', client: 'Example, Pat', amount: 400, day: '2027-01-06' }] };
+}
+init().catch(e => { console.error(e); document.getElementById('app').innerHTML = '<div class="bar bad">Sign-in didn\'t work. Reload the page to try again.</div>'; });
+</script>
+</body>
+</html>
