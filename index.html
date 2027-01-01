@@ -44,6 +44,8 @@
     padding-left: 2px;
   }
 
+  .group-who { margin-left: 10px; font-weight: 600; letter-spacing: 0; text-transform: none; color: var(--accent); }
+
   .tool-grid {
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
@@ -147,55 +149,58 @@
 // ─────────────────────────────────────────────────────────────────────────────
 //  EDIT HERE. This is the whole configuration.
 //
-//  Each tool: file (the .html filename in this repo, case-sensitive),
-//  name, desc, icon (any emoji). Delete or add lines freely — the page
-//  builds itself from this list.
+//  The groups follow the job flow page, top to bottom. Each group: label, who
+//  (whose steps these are) and tools. Each tool: file (the .html filename in
+//  this repo, case-sensitive), name, desc, icon (any emoji).
 //
-//  ⚠ Filenames marked TODO are guesses. Correct them to match your repo
-//  exactly or the tile will 404.
+//  Off the menu on purpose, still on the site: ART_Pull_Log_v4.html (2026
+//  history only) and ART_January_Flow.html (replaced by ART_Job_Flow.html).
 // ─────────────────────────────────────────────────────────────────────────────
 const TOOL_GROUPS = [
   {
-    label: 'Crew',
+    label: 'Start here',
     tools: [
-      { file: 'ART-HR-Hub.html',           name: 'HR Hub',              desc: 'Time off requests and calendar, training records, tool sign-out, van maintenance.', icon: '🗓️' }
+      { file: 'ART_Job_Flow.html',         name: 'How a job flows',     desc: 'Every step from sold to paid, and whose step it is. This page follows the same order.', icon: '🧭' }
     ]
   },
   {
-    label: 'Field & Warehouse',
+    label: '1. Selling it', who: 'Salesmen',
     tools: [
-      { file: 'ART_Field_Log.html',        name: 'Field Log',           desc: 'Who was scheduled where, day by day, and whose write-ups are outstanding.', icon: '📋' },
-      { file: 'ART_Pull_Log_v5.html',      name: 'Pull Log',            desc: 'Scan product out to a job, bring it back, count wire. The live tool from 1 January.', icon: '📦' },
-      { file: 'ART_Pull_Log_v4.html',      name: 'Pull Log v4',         desc: 'The old log. Superseded 1 January — kept for last year\'s history. Do not pull against it.', icon: '🗄️' },
-      { file: 'ART_Wire_Tracker_v3.html',  name: 'Wire Tracker',        desc: 'Scan wire in, out, and empty. Status by installer.',    icon: '🔌' },
-      { file: 'ART_Job_Wire_Check.html',   name: 'Job Wire Check',      desc: 'Wire quoted in D-Tools against wire counted in the write-ups, job by job.', icon: '📏' },
-      { file: 'ART_Wire_Label_Printer.html', name: 'Wire Label Printer', desc: 'Generate and print wire labels on Avery sheets.',      icon: '🏷️' }
+      { file: 'art-billing-queue.html',    name: 'Billing Queue',       desc: 'Add every sold job and every agreed change order, and pick who pays.', icon: '💵' },
+      { file: 'ART-Control4-Upgrade-Queue.html', name: 'Control4 Upgrades', desc: 'Old Control4 systems found in the field. Work them as leads.', icon: '⬆️' }
     ]
   },
   {
-    label: 'Projects',
+    label: '2. Ordering and scheduling', who: 'Terry',
     tools: [
+      { file: 'ART_Orders.html',           name: 'Orders',              desc: 'What to order for upcoming jobs, by supplier and order-by date. Counts stock and what is on order.', icon: '🛒' },
       { file: 'ART_Project_Board.html',    name: 'Project Board',       desc: 'Six-month schedule of jobs $10k and over, rough-in and finish. Built for the wall TV.', icon: '📅' },
-      { file: 'art-blinds-tracker.html',   name: 'Blinds Project Tracker', desc: 'Shading projects — measurements, orders, status.',   icon: '🪟' },
-      { file: 'ART_Change_Order_Tracker.html', name: 'Change Order Tracker', desc: 'Log COs, look up product, notify the salesman.',   icon: '📝' }
+      { file: 'art-blinds-tracker.html',   name: 'Blind Jobs',          desc: 'Shade and blind jobs: measurements, orders, status.', icon: '🪟' }
     ]
   },
   {
-    label: 'Office',
+    label: '3. Pulling and installing', who: 'Terry and installers',
     tools: [
-      { file: 'ART_Orders.html',           name: 'Orders',              desc: 'What to order for upcoming jobs, by supplier and order-by date. Stock and lead times.', icon: '🛒' },
-      { file: 'art-billing-queue.html',    name: 'Billing Queue',       desc: 'Queue COs and projects for invoicing. Phase and notes.', icon: '💵' },
+      { file: 'ART_Pull_Log_v5.html',      name: 'Pull Log',            desc: 'Stage a visit, scan product out to a job, bring it back, count wire.', icon: '📦' },
+      { file: 'ART_Wire_Label_Printer.html', name: 'Wire Label Printer', desc: 'Print wire box labels on Avery sheets.', icon: '🏷️' },
+      { file: 'ART_Wire_Tracker_v3.html',  name: 'Wire Tracker',        desc: 'Every wire box: in, out, empty, and who has it.', icon: '🔌' },
+      { file: 'ART_Field_Log.html',        name: 'Field Log',           desc: 'Who was scheduled where, day by day, and whose write-ups are missing.', icon: '📋' }
+    ]
+  },
+  {
+    label: '4. If the job changes', who: 'Installers and salesmen',
+    tools: [
+      { file: 'ART_Change_Order_Tracker.html', name: 'Change Order Tracker', desc: 'Log what was added or taken off on site. It emails the salesman.', icon: '📝' },
+      { file: 'ART_Job_Wire_Check.html',   name: 'Job Wire Check',      desc: 'Wire quoted against wire counted, job by job.', icon: '📏' }
+    ]
+  },
+  {
+    label: 'Not part of a job',
+    tools: [
+      { file: 'ART-HR-Hub.html',           name: 'HR Hub',              desc: 'Time off, training records, tool sign-out, van maintenance.', icon: '🗓️' },
+      { file: 'ART_Security_Billing.html', name: 'Security Billing',    desc: 'Monitored-security customers: rates, billing day, who is behind.', icon: '🔒' },
       { file: 'ART-Electrical-Commission.html', name: 'Electrical Commission', desc: 'Outlet calls and lighting job commission. Restricted access.', icon: '⚡' },
-      { file: 'ART-Control4-Upgrade-Queue.html', name: 'Control4 Upgrade Queue', desc: 'Log old Control4 systems found in the field and work the lead.', icon: '⬆️' },
-      { file: 'ART_Security_Billing.html', name: 'Security Billing', desc: 'Monitored-security customers — rates, billing day, who\'s behind on payment.', icon: '🔒' }
-    ]
-  },
-  {
-    label: 'Reference',
-    tools: [
-      { file: 'ART_January_Flow.html',     name: 'January Flow',     desc: 'Sale to cash on one page \u2014 who does what, in which system, from 1 Jan 2027. Start here.', icon: '🗺️' },
-      { file: 'ART_Job_Flow.html',         name: 'How a job flows',  desc: 'The short version \u2014 19 steps, colour-coded by who does them. For the wall and the crew.', icon: '🧭' },
-      { file: 'ART_Product_Standard.html', name: 'Product Standard', desc: 'How to create product in D-Tools so it survives the trip to QuickBooks and the Pull Log.', icon: '📏' }
+      { file: 'ART_Product_Standard.html', name: 'Product Standard',    desc: 'How to create product in D-Tools so it works in QuickBooks and the Pull Log.', icon: '📐' }
     ]
   }
 ];
@@ -205,7 +210,7 @@ const TOOL_GROUPS = [
 function render() {
   document.getElementById('groups').innerHTML = TOOL_GROUPS.map(group => `
     <section class="group">
-      <div class="group-label">${group.label}</div>
+      <div class="group-label">${group.label}${group.who ? `<span class="group-who">${group.who}</span>` : ''}</div>
       <div class="tool-grid">
         ${group.tools.map(t => `
           <a class="tool" href="${t.file}">
