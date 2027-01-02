@@ -260,7 +260,7 @@ const sessionDone = new Map();      // supplier rows ticked since the last load,
 /* ---------- auth / graph ---------- */
 
 async function init() {
-  if (location.search.includes('demo')) { loadSample(); render(); return; }
+  if (location.search.includes('demo')) { poDraft = {}; loadSample(); render(); return; }   // practice page: nothing is saved
   msal_ = new msal.PublicClientApplication({
     auth: { clientId: CLIENT_ID, authority: 'https://login.microsoftonline.com/' + TENANT_ID, redirectUri: location.href.split('?')[0].split('#')[0] },
     cache: { cacheLocation: 'localStorage' }
@@ -326,7 +326,7 @@ async function load() {
     projects = pr.map(i => i.fields || {});
     // Keep the SharePoint item id alongside the fields, or saving an edit would create
     // a duplicate row instead of updating the existing one.
-    leadTimes = lt.map(i => ({ id: i.id, ...(i.fields || {}) }));
+    leadTimes = lt.map(i => ({ id: i.id, ...(i.fields || {}) })).map(r => ({ ...r, Vendor: oneName(r.Vendor) }));
     ordered = new Map(od.filter(i => (i.fields || {}).LineKey)
       .map(i => [i.fields.LineKey, { id: i.id, qty: parseOrderedQty(i.fields.Title), note: parseTickNote(i.fields.Title), at: String(i.fields.OrderedAt || '') }]));
     dateOverrides = new Map(pd.filter(i => (i.fields || {}).Title)
@@ -336,7 +336,7 @@ async function load() {
       const st = await items(LIST.stock);
       // The list holds "stock" (matches made by hand, written here) and rows the sync writes.
       const row = t => (st.find(i => (i.fields || {}).Title === t) || {}).fields;
-      try { catalogVendors = JSON.parse((row('vendors') || {}).DataJson || '[]'); } catch { catalogVendors = []; }
+      try { catalogVendors = JSON.parse((row('vendors') || {}).DataJson || '[]').map(oneName); } catch { catalogVendors = []; }
       try { stockOverrides = (JSON.parse((row('stock') || {}).DataJson || '{}') || {}).overrides || {}; } catch { stockOverrides = {}; }
       supplierRules = readRules((row('suppliers') || {}).DataJson);
       setRows(st); poUndo = null;
@@ -501,7 +501,7 @@ function onBoard(p) { const s = statusOf(p); return !s || ORDER_STATUSES.include
 const linesRead = new WeakMap();
 function linesOf(p) {
   const had = linesRead.get(p); if (had && had.from === p.OrderLinesJson) return had.lines;
-  let lines = []; try { lines = JSON.parse(p.OrderLinesJson || '[]').filter(l => l.model && !l.ordered); } catch {}
+  let lines = []; try { lines = JSON.parse(p.OrderLinesJson || '[]').filter(l => l.model && !l.ordered).map(l => ({ ...l, vendor: oneName(l.vendor) })); } catch {}
   linesRead.set(p, { from: p.OrderLinesJson, lines });
   return lines;
 }
@@ -666,7 +666,7 @@ function render() {
       '<button role="tab" aria-selected="' + (view === 'supplier') + '" class="' + (view === 'supplier' ? 'on' : '') + '" onclick="setView(\'supplier\')">By supplier</button>' +
       '<button role="tab" aria-selected="' + (view === 'job') + '" class="' + (view === 'job' ? 'on' : '') + '" onclick="setView(\'job\')">By job</button>' +
     '</div></div>';
-  const head = (usingSample ? '<div class="banner">Sample data — the sync has not written to SharePoint yet</div>' : '') +
+  const head = (usingSample ? '<div class="banner">' + (location.search.includes('demo') ? 'Practice page. These jobs are made up and nothing you do here is saved.' : 'Sample data — the sync has not written to SharePoint yet') + '</div>' : '') +
     '<div class="wrap"><h1 class="page">Orders</h1>';
 
   if (view === 'job') {
@@ -1281,6 +1281,9 @@ let supplierRules = { closed: [], picks: {}, added: [] };
 let supOpen = false, supRefs = [], supFind = '', supAll = false;
 const SUPPLIER_RANK = { '': 0, project: 1, catalog: 2, picked: 3 };
 const sameName = (a, b) => String(a ?? '').trim().toLowerCase() === String(b ?? '').trim().toLowerCase();
+/* One company under two names in D-Tools. Read as one name everywhere, or it gets two lists and two POs. */
+const SAME_SUPPLIER = { 'sony': 'Sony of Canada Ltd.' };
+function oneName(v) { return SAME_SUPPLIER[String(v ?? '').trim().toLowerCase()] || v; }
 
 function readRules(json) {
   let r = {}; try { r = JSON.parse(json || '{}') || {}; } catch { /* unreadable: start empty */ }
@@ -1292,7 +1295,7 @@ function pickKey(l) { return l.item && !/^(artpart|existing equipment|shipping)/
 
 /* Who to buy a line from, and how we know. was: the name that was dropped because we stopped using it. */
 function supplierOf(l) {
-  const pick = (supplierRules.picks[pickKey(l)] || {}).v;
+  const pick = oneName((supplierRules.picks[pickKey(l)] || {}).v);
   if (pick && !isClosed(pick)) return { vendor: pick, vendorSource: 'picked', was: '' };
   // The quote, or a retired copy of the part, is out of date: see who sells it under its other name.
   if (l.vendor ? l.vendorSource === 'project' || isClosed(l.vendor) : true) {
@@ -1324,7 +1327,7 @@ function needsSupplier(r) { return !r.vendor || r.vendorSource === 'project'; }
 /* Every supplier that can be picked, without the closed ones. */
 function supplierNames() {
   const seen = new Map();
-  for (const v of [...catalogVendors, ...supplierRules.added, ...openJobVendors()]) {
+  for (const v of [...catalogVendors, ...supplierRules.added.map(oneName), ...openJobVendors()]) {
     const k = String(v).trim().toLowerCase(); if (k && !isClosed(v) && !seen.has(k)) seen.set(k, String(v).trim());
   }
   return [...seen.values()].sort((a, b) => a.localeCompare(b));
@@ -1410,7 +1413,7 @@ async function supReopen(i) {
 }
 async function supAdd() {
   const v = String((document.getElementById('supNew') || {}).value || '').trim().replace(/\s+/g, ' '); if (!v) return;
-  const had = supplierNames().find(x => sameName(x, v));
+  const had = supplierNames().find(x => sameName(x, oneName(v)));
   if (had) { toast(had + ' is already in the list'); return; }
   if (isClosed(v)) { toast(v + ' is on the list of suppliers we don’t use', true); return; }
   if (await changeRules(x => { x.added.push(v); })) toast('✓ ' + v + ' added. Now pick it for the part.');
@@ -1457,6 +1460,12 @@ let poGoText = '', poOpen = new Set(), poUndo = null, poFind = { v: '', q: '' },
 let poDraft = (() => { try { return JSON.parse(localStorage.getItem('orders.poDraft') || '{}') || {}; } catch { return {}; } })();
 
 const vKey = v => String(v ?? '').trim().toLowerCase();
+// Numbers already typed under a supplier's other name move to the one it has now.
+for (const k of Object.keys(poDraft)) {
+  const d = poDraft[k], v = oneName(d.v); if (vKey(v) === k) continue;
+  const to = poDraft[vKey(v)]; delete poDraft[k];
+  poDraft[vKey(v)] = to ? { ...to, keep: to.keep || d.keep, qty: { ...d.qty, ...to.qty }, extra: [...to.extra, ...d.extra.filter(x => !to.extra.some(y => y.key === x.key))] } : { ...d, v };
+}
 const coming = l => Math.max(0, l.qty - l.got - l.off);
 const poIsOpen = po => po.lines.some(l => coming(l) > 0);
 let arrivals = [], poSync = { po: {}, got: {}, why: {} }, recv = {};      // recv: numbers typed but not saved, by PO row
@@ -1466,7 +1475,7 @@ const inQb = a => (poSync.got[a.id] || {}).s === 'done', sending = a => (poSync.
 const poShows = po => poIsOpen(po) || arrivalsOf(po).some(a => !inQb(a) || Date.now() - new Date(a.at) < 14 * 864e5);
 function readPo(i) {
   const f = i.fields || {}, m = /^PO (\d+)$/.exec(f.Title || ''); if (!m) return null;
-  try { const d = JSON.parse(f.DataJson); return Array.isArray(d.lines) ? { ...d, id: i.id, no: Number(m[1]) } : null; } catch { return null; }
+  try { const d = JSON.parse(f.DataJson); return Array.isArray(d.lines) ? { ...d, vendor: oneName(d.vendor), id: i.id, no: Number(m[1]) } : null; } catch { return null; }
 }
 function readArrival(i) {
   const f = i.fields || {}; if (!/^PO \d+ in$/.test(f.Title || '')) return null;
@@ -1571,6 +1580,7 @@ function shareOut(r, q) {
 
 function draftOf(v, make) { const k = vKey(v); if (!poDraft[k] && make) poDraft[k] = { v, qty: {}, extra: [] }; return poDraft[k] || { v, qty: {}, extra: [] }; }
 function saveDraft() {
+  if (usingSample) return;                           // practising must not touch a real order typed on this PC
   for (const k of Object.keys(poDraft)) { const d = poDraft[k]; if (!d.keep && !d.extra.length && !Object.keys(d.qty).length) delete poDraft[k]; }
   try { localStorage.setItem('orders.poDraft', JSON.stringify(poDraft)); } catch {}
 }
