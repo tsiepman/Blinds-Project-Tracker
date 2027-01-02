@@ -1172,6 +1172,12 @@ function stockLookup(r) {
   return { stock: x.stock, onOrder: x.onOrder, key: x.name, why: x.counted ? x.why : x.why + ', not counted in QuickBooks' };
 }
 
+/* Jobs that started before QuickBooks and were billed in RQ, checked 2 January 2027. They need no
+   estimate. Any other open job without one is named on its own in the note, so a new one stands out.
+   If one of these gets new work, take its number off this list. */
+const RQ_BILLED = new Set(('3346 3390 3746 3764 3816 3839 3906 3922 3926 3940 3949 3957 3970 3982 4000 4022 4025 4088 ' +
+  '4151 4174 4179 4180 4203 4209 4217 4228 4231 4237 4240 4246 4247').split(' '));
+
 /* Open jobs that QuickBooks has no estimate for. */
 function noEstimate() {
   return qb ? projects.filter(p => onBoard(p) && linesOf(p).length && !qb.left.has(numKey(p.ProjectNumber || p.Title || ''))) : [];
@@ -1183,12 +1189,16 @@ function qbBanner() {
   const box = html => '<div style="background:var(--yellow-dim);color:var(--yellow);border-radius:var(--radius);padding:10px 14px;font-size:12.5px;margin-bottom:16px;line-height:1.55">' + html + '</div>';
   if (usingSample) return '';
   if (!qb) return box('<b>No QuickBooks stock. These are quantities the jobs were quoted, not what to buy.</b> ' + esc(qbWhy));
+  const nums = list => [...new Set(list.map(p => String(p.ProjectNumber || p.ProjectName || '')))];   // a job can be on the list twice
   const none = noEstimate(); if (!none.length) return '';
-  const fresh = none.filter(p => statusOf(p) !== 'installing').map(p => String(p.ProjectNumber || p.ProjectName || ''));
-  return box('<b>' + none.length + ' open job' + (none.length === 1 ? ' has' : 's have') + ' no QuickBooks estimate' + (showNoEst ? ', and they are counted below at their full D-Tools quantity.' : ', so nothing is being ordered for ' + (none.length === 1 ? 'it' : 'them') + '.') + '</b> ' +
-    'Most are finished jobs that still say Installing in D-Tools.' +
-    (fresh.length ? ' Not installing yet, so check these: ' + esc(fresh.slice(0, 12).join(', ')) + (fresh.length > 12 ? ' and ' + (fresh.length - 12) + ' more' : '') + '.' : '') +
-    ' <button class="btn btn-ghost btn-sm" onclick="toggleNoEst()">' + (showNoEst ? 'Leave them out' : 'Show them anyway') + '</button>');
+  const isOld = p => RQ_BILLED.has(numKey(p.ProjectNumber || '').replace('ADVAN', ''));
+  const fresh = nums(none.filter(p => !isOld(p))), old = nums(none.filter(isOld));
+  const one = fresh.length === 1;
+  return box(
+    (fresh.length ? '<b>' + fresh.length + ' open job' + (one ? ' has' : 's have') + ' no QuickBooks estimate, so nothing is being ordered for ' + (one ? 'it' : 'them') + ':</b> ' + esc(fresh.join(', ')) + '. ' : '') +
+    (old.length ? '<b>' + old.length + ' older job' + (old.length === 1 ? ' is' : 's are') + ' left out.</b> Billed in RQ in 2026 or earlier, and finished or nearly finished: ' + esc(old.join(', ')) + '. ' : '') +
+    (showNoEst ? '<b>They are counted below at their full D-Tools quantity.</b> ' : '') +
+    '<button class="btn btn-ghost btn-sm" onclick="toggleNoEst()">' + (showNoEst ? 'Leave them out' : 'Show them anyway') + '</button>');
 }
 
 function stockPanel() {
