@@ -176,6 +176,8 @@
   .po-list { padding: 12px 16px 6px; border-bottom: 1px solid var(--border); }
   .po-list .w { width: 74px; text-align: right; padding: 5px 7px; font-size: 13px; }
   .po-list label, .po-foot .sm2 { font-size: 11.5px; color: var(--text3); font-weight: 400; }
+  /* Blue is used for nothing else here: red, yellow and green all say how something stands. */
+  .po-no { display: inline-block; color: #6fd0ff; background: rgba(111,208,255,0.15); border-radius: 6px; padding: 2px 9px; margin-right: 3px; font-size: 15.5px; font-weight: 800; }
   .po-in { display: flex; gap: 12px; flex-wrap: wrap; }
   .po-foot { padding: 12px 16px 6px; background: var(--surface2); }
   .po-undo { background: var(--yellow-dim); color: var(--yellow); border-radius: var(--radius); padding: 9px 14px; margin-bottom: 14px; font-size: 13px; }
@@ -1672,7 +1674,7 @@ function poCard(po) {
   const n = po.lines.filter(l => l.qty > l.off).length, isOpen = poIsOpen(po), typed = recv[po.id] || {}, any = Object.values(typed).some(q => q > 0);
   const why = poSync.why[po.id];
   return '<div class="tk" id="poc' + po.no + '"><div class="tk-h" role="button" tabindex="0" aria-expanded="' + open + '" onclick="poToggle(' + i + ')" onkeydown="if(event.target===this&&(event.key===\'Enter\'||event.key===\' \')){event.preventDefault();poToggle(' + i + ')}">' +
-    '<span class="job-chev">' + (open ? '▾' : '▸') + '</span><span class="tk-n"><b>PO ' + po.no + '</b> · ' + fmtY(new Date(po.at)) + (po.by ? ' · ' + esc(po.by) : '') +
+    '<span class="job-chev">' + (open ? '▾' : '▸') + '</span><span class="tk-n"><b class="po-no">PO ' + po.no + '</b> · ' + fmtY(new Date(po.at)) + (po.by ? ' · ' + esc(po.by) : '') +
     '<div class="mini">' + n + ' part' + (n === 1 ? '' : 's') + (why ? ' · <span class="oth">QuickBooks is waiting</span>' : '') + '</div></span><span class="tag ' + (!got ? 't-none' : isOpen ? 't-soon' : 't-done') + '">' + got.toLocaleString() + ' of ' + all.toLocaleString() + ' arrived</span></div>' +
     (!open ? '' : po.lines.map((l, k) => {
       let left = l.qty - l.off; const who = l.jobs.map(j => { const q = Math.min(j.qty, left); left -= q; return q > 0 ? esc(j.number) + ' (' + qty(q, l.bulk) + ')' : ''; }).filter(Boolean);
