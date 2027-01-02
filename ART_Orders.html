@@ -331,6 +331,7 @@ async function load() {
       supplierRules = readRules((row('suppliers') || {}).DataJson);
     } catch (e) { /* list not created yet: nothing matched by hand */ }
     await loadQuickBooks();
+    itemSuppliers = null;
     usingSample = false;
     if (!projects.length) { loadSample(); }
     setStatus('connected', 'SharePoint');
@@ -1248,8 +1249,30 @@ function pickKey(l) { return l.item && !/^(artpart|existing equipment|shipping)/
 function supplierOf(l) {
   const pick = (supplierRules.picks[pickKey(l)] || {}).v;
   if (pick && !isClosed(pick)) return { vendor: pick, vendorSource: 'picked', was: '' };
+  // The quote, or a retired copy of the part, is out of date: see who sells it under its other name.
+  if (l.vendor ? l.vendorSource === 'project' || isClosed(l.vendor) : true) {
+    const now = currentSupplier(l);
+    if (now) return { vendor: now, vendorSource: 'catalog', was: '' };
+  }
   if (l.vendor && isClosed(l.vendor)) return { vendor: '', vendorSource: '', was: l.vendor };
   return { vendor: l.vendor || '', vendorSource: l.vendor ? l.vendorSource || 'catalog' : '', was: '' };
+}
+/* One part can be in D-Tools under two names, both linked to one QuickBooks item: AN-520-AP-I is
+   retired and AN-520-AP-I-1 is the one we buy. The link is on the job lines and not in the catalog
+   feed, so the match is made here. Two different current suppliers is no answer. */
+let itemSuppliers = null;
+function currentSupplier(l) {
+  const k = pickKey(l); if (!k.startsWith('qb:')) return '';
+  if (!itemSuppliers) {
+    itemSuppliers = new Map();
+    for (const p of projects) for (const x of linesOf(p)) {
+      if (!x.vendor || x.vendorSource !== 'catalog') continue;
+      const key = pickKey({ ...x, item: findItem(x) });
+      if (key.startsWith('qb:')) itemSuppliers.set(key, (itemSuppliers.get(key) || new Set()).add(x.vendor));
+    }
+  }
+  const open = [...(itemSuppliers.get(k) || [])].filter(v => !isClosed(v));
+  return open.length === 1 ? open[0] : '';
 }
 function needsSupplier(r) { return !r.vendor || r.vendorSource === 'project'; }
 
@@ -1427,13 +1450,13 @@ function fixSearch(i, q) {
 }
 async function fixPick(i, n) {
   const r = fixRefs[i], h = (fixHits[i] || [])[n]; if (!r || !h) return;
-  stockOverrides[norm(r.model)] = 'qb:' + h.name;
+  stockOverrides[norm(r.model)] = 'qb:' + h.name; itemSuppliers = null;
   fixQ = {}; fixHits = {};
   if (await saveOverrides()) toast('✓ ' + r.model + ' matched to ' + h.name);
   render();
 }
 async function fixClear(model) {
-  delete stockOverrides[model];
+  delete stockOverrides[model]; itemSuppliers = null;
   if (await saveOverrides()) toast('Match removed');
   render();
 }

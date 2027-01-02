@@ -367,9 +367,8 @@ export async function catalogVendors(si, catalogs) {
   const now = currentSuppliers(every.values());
   for (const [key, v] of map) {
     if (v.vendor && !v.full?.Discontinued) continue;            // live, with a supplier: nothing to look up
-    v.vendor = now.byModel.get(key) || now.byLink.get(linkKey(v.full?.AccountingItemName)) || v.vendor;
+    v.vendor = now.get(key) || v.vendor;
   }
-  map.byLink = now.byLink;
   // Blank out RQ SKUs that identify more than one product, so an untrustworthy one is
   // ignored rather than silently returning another product's stock. Counted on the final
   // map, not while reading -- a SKU someone has since corrected must not still count
@@ -397,27 +396,18 @@ export async function catalogVendors(si, catalogs) {
   return map;
 }
 
-/* The QuickBooks item a product is linked to, as a key. Blank for the catch-all items, which
-   hold unrelated parts and so say nothing about who sells one of them. */
-function linkKey(s) {
-  const k = String(s ?? '').trim().replace(/\s+/g, ' ').toLowerCase();
-  return /^(artpart|existing equipment|shipping|environmental|levy|levies)/.test(k) ? '' : k;
-}
-
-/* Supplier by model, and by QuickBooks item, from live products only. The second finds a renamed
-   part: AN-520-AP-I is retired, but it and AN-520-AP-I-1 are linked to one QuickBooks item. Where
-   live products disagree there is no answer, and it is left for a person. */
+/* Supplier by model, from live products only. Where two disagree there is no answer, and it is left
+   for a person. A part renamed since the quote is matched on the Orders page, through its QuickBooks
+   item: the feed does not carry that link on catalog products. */
 export function currentSuppliers(products) {
-  const model = new Map(), link = new Map();
-  const add = (m, k, v) => { if (k) m.set(k, (m.get(k) ?? new Set()).add(v)); };
+  const model = new Map();
   for (const p of products) {
     const v = String(p.Vendor ?? '').trim();
     if (p.Discontinued || !v || v === 'N/A' || !p.Model) continue;
-    add(model, p.Model.trim().toLowerCase(), v);
-    add(link, linkKey(p.AccountingItemName), v);
+    const k = p.Model.trim().toLowerCase();
+    model.set(k, (model.get(k) ?? new Set()).add(v));
   }
-  const sure = m => new Map([...m].filter(([, s]) => s.size === 1).map(([k, s]) => [k, [...s][0]]));
-  return { byModel: sure(model), byLink: sure(link) };
+  return new Map([...model].filter(([, s]) => s.size === 1).map(([k, s]) => [k, [...s][0]]));
 }
 
 /* ---------- purchasing ---------- */
@@ -452,8 +442,7 @@ export function orderLines(detail, vendorMap) {
     // added; the catalog is current. This is what lets one catalog fix reach every job.
     const cat = vendorMap?.get(key);
     if (cat?.doNotOrder) continue;                         // flagged in the catalog since quoting
-    // A model that has left the catalog is still linked to its QuickBooks item on the quote.
-    const fromCatalog = cat?.vendor || vendorMap?.byLink?.get(linkKey(it.AcctgName));
+    const fromCatalog = cat?.vendor;
     const fromItem = (it.Vendor && it.Vendor !== 'N/A') ? it.Vendor : '';
     const row = byProduct.get(key) ?? {
       model: it.Model,
