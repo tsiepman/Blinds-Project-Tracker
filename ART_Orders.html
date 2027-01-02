@@ -180,6 +180,7 @@
   .po-no { display: inline-block; color: #6fd0ff; background: rgba(111,208,255,0.15); border-radius: 6px; padding: 2px 9px; margin-right: 3px; font-size: 15.5px; font-weight: 800; }
   .po-in { display: flex; gap: 12px; flex-wrap: wrap; }
   .po-foot { padding: 12px 16px 6px; background: var(--surface2); }
+  .vendor { scroll-margin-top: 96px; }          /* clear of the bars that stay at the top */
   .po-undo { background: var(--yellow-dim); color: var(--yellow); border-radius: var(--radius); padding: 9px 14px; margin-bottom: 14px; font-size: 13px; }
 
   .centre { display: flex; align-items: center; justify-content: center; min-height: 70vh; }
@@ -725,6 +726,7 @@ function render() {
 
   vendorRefs = vendorOrder.map(([v]) => v);
   poRefs = []; poRows = vendorOrder.map(([, g]) => g.filter(r => !r.done));
+  vendorRefs.forEach((v, vi) => refill(v, poRows[vi]));
   const body = vendorOrder.length ? vendorOrder.map(([v, g], vi) => {
     const open = g.filter(r => !r.done);
     const buy = open.filter(r => r.order > 0);
@@ -734,7 +736,7 @@ function render() {
     const isOpen = openVendors.has(v), nPo = pos.filter(po => vKey(po.vendor) === vKey(v) && poIsOpen(po)).length;
     // Collapsed by default so the whole week reads as one list of suppliers; the tags keep
     // anything overdue visible without opening it.
-    return '<div class="vendor">' +
+    return '<div class="vendor" id="ven' + vi + '">' +
       '<div class="vendor-head" role="button" tabindex="0" aria-expanded="' + isOpen + '" onclick="toggleVendor(' + vi + ')" ' +
         'onkeydown="if(event.key===\'Enter\'||event.key===\' \'){event.preventDefault();toggleVendor(' + vi + ')}"' +
         (isOpen ? '' : ' style="border-bottom:none"') + '>' +
@@ -771,7 +773,7 @@ function render() {
       tot('', toBuy.filter(needsSupplier).length, 'supplier to pick') +
     '</div>' +
     (covered.length ? '<div style="margin:-6px 0 14px"><button class="btn btn-ghost btn-sm" onclick="toggleCovered()">' + (showCovered ? 'Hide' : 'Show') + ' ' + covered.length + ' line' + (covered.length === 1 ? '' : 's') + ' covered by stock</button></div>' : '') +
-    stockPanel() + supplierPanel(toBuy) + ticksPanel() + fixPanel(built) + unmatchedPanel() + leadPanel() + poUndoBar() + body + poOther(vendorRefs) + '</div>';
+    draftPanel(toBuy) + stockPanel() + supplierPanel(toBuy) + ticksPanel() + fixPanel(built) + unmatchedPanel() + leadPanel() + poUndoBar() + body + poOther(vendorRefs) + '</div>';
 }
 
 /* ---------- by job ----------
@@ -1635,7 +1637,7 @@ function poNote(r) {
   if (!r.vendor || r.done) return '';
   const q = draftOf(r.vendor).qty[pickKey(r)] || 0, s = shareOut(r, q);
   return (q ? '<div class="mini"><b>' + (s.jobs.length ? qty(q - s.stock, r.bulk) + ' for ' + s.jobs.map(j => esc(j.number)).join(', ') : '') +
-      (s.stock ? (s.jobs.length ? ', ' : '') + qty(s.stock, r.bulk) + ' for stock' : '') + '</b></div>' : '') +
+      (s.stock ? (s.jobs.length ? ', ' : '') + qty(s.stock, r.bulk) + ' for stock' : '') + '</b>' + (r.bulk ? ' <span class="oth">In feet: round up to full boxes.</span>' : '') + '</div>' : '') +
     (s.held ? '<div class="mini oth">On hold, don’t order yet: ' + qty(s.held, r.bulk) + ' for ' + [...new Set(r.jobs.filter(j => PO_HOLD.has(numKey(j.number))).map(j => esc(j.number)))].join(', ') + '.</div>' : '');
 }
 
@@ -1744,14 +1746,72 @@ function poQty(ref, raw) {
   const r = rowRefs[ref]; if (!r) return;
   const d = draftOf(r.vendor, true), k = pickKey(r), q = wholeQty(raw);
   q ? d.qty[k] = q : delete d.qty[k];
+  if (d.auto) (d.mine = d.mine || {})[k] = 1;
   saveDraft(); keepFocus();
 }
 function poFill(vi) {
-  const v = vendorRefs[vi], d = draftOf(v, true); let held = 0;
-  for (const r of poRows[vi] || []) { const s = shareOut(r, 0), k = pickKey(r), q = Math.ceil(s.due); held += s.held; q > 0 ? d.qty[k] = q : delete d.qty[k]; }
+  const v = vendorRefs[vi], d = draftOf(v, true), rows = poRows[vi] || [];
+  d.auto = true; d.mine = {}; refill(v, rows);
+  const any = Object.keys(d.qty).length, left = [rows.some(r => shareOut(r, 0).held) ? 'jobs on hold' : '', rows.some(r => needsSupplier(r) && shareOut(r, 0).due) ? 'parts that need a supplier picked' : ''].filter(Boolean);
   saveDraft(); render();
-  toast(held ? 'Filled in, without the parts for jobs on hold' : Object.keys(d.qty).length ? 'Filled in what is due now' : 'Nothing is due now');
+  toast((any ? 'Filled in what is due now' : 'Nothing to fill in') + (left.length ? ', without ' + left.join(' or ') : ''));
 }
+
+/* ---------- drafted POs ----------
+   One per supplier: what is due now and not covered by stock or an open PO. Nothing is saved until
+   somebody presses Make PO. A draft is worked out again on every draw, so an order made on another
+   computer, or stock that came in, is never ordered a second time from an old draft. Only a number
+   typed by hand is kept (mine). A supplier that is only on an old quote is not trusted. */
+const dueOf = r => needsSupplier(r) ? 0 : Math.ceil(shareOut(r, 0).due);
+function refill(v, rows) {
+  const d = poDraft[vKey(v)]; if (!d || !d.auto) return;
+  const mine = d.mine || {};
+  for (const k of Object.keys(d.qty)) if (!mine[k]) delete d.qty[k];
+  for (const r of rows) { const k = pickKey(r), q = dueOf(r); if (!mine[k] && q > 0) d.qty[k] = q; }
+}
+let draftsOpen = false, draftRefs = [];
+function draftsToggle() { draftsOpen = !draftsOpen; render(); }
+function draftPanel(rows) {
+  const by = new Map(), noOne = []; let held = false;
+  for (const r of rows) {
+    const s = shareOut(r, 0); if (s.held) held = true;
+    if (!s.due) continue;
+    if (needsSupplier(r)) { noOne.push(r); continue; }
+    const q = dueOf(r), k = vKey(r.vendor), g = by.get(k) || { v: r.vendor, n: 0, cost: 0, noCost: 0, noItem: 0, first: '', jobs: new Set() }; by.set(k, g);
+    g.n++; g.cost += q * r.cost; if (!r.cost) g.noCost++; if (qb && !r.item) g.noItem++;
+    for (const j of shareOut(r, q).jobs) if (j.number) g.jobs.add(j.number);
+    if (r.orderBy && (!g.first || r.orderBy < g.first)) g.first = r.orderBy;
+  }
+  const list = [...by.values()].sort((a, b) => b.cost - a.cost), total = list.reduce((n, g) => n + g.cost, 0), today = new Date();
+  draftRefs = list.map(g => g.v);
+  const row = (g, i) => {
+    const d = poDraft[vKey(g.v)], begun = d && (d.extra.length || Object.keys(d.qty).length), jobs = [...g.jobs], late = g.first ? dayDiff(parseD(g.first), today) : 0;
+    return '<div class="tk"><div class="tk-h" style="cursor:default"><span class="tk-n"><b>' + esc(g.v) + '</b>' + (begun ? ' <span class="tag t-soon">started</span>' : '') +
+      '<div class="mini">' + g.n + ' part' + (g.n === 1 ? '' : 's') + (g.cost ? ' · ~$' + Math.round(g.cost).toLocaleString() : '') + (late > 0 ? ' · oldest is ' + late + ' days late' : '') + '</div>' +
+      '<div class="mini">' + (jobs.length ? 'For ' + jobs.slice(0, 6).map(esc).join(', ') + (jobs.length > 6 ? ' and ' + (jobs.length - 6) + ' more' : '') : '') + '</div>' +
+      (g.noItem || g.noCost ? '<div class="mini oth">' + [g.noItem ? g.noItem + ' not in QuickBooks yet' : '', g.noCost ? g.noCost + ' with no cost, so not in the total' : ''].filter(Boolean).join(' · ') + '</div>' : '') +
+      '</span><span class="tk-b"><button class="btn btn-sm" onclick="draftCheck(' + i + ')">' + (begun ? 'Carry on' : 'Check it') + '</button></span></div></div>';
+  };
+  const gap = noOne.reduce((n, r) => n + Math.ceil(shareOut(r, 0).due) * r.cost, 0);
+  return '<div class="lt' + (draftsOpen ? ' open' : '') + '">' +
+    '<div class="lt-head" onclick="draftsToggle()"><span class="panel-title">Drafted POs to check</span>' +
+      '<span class="vendor-meta">' + (list.length ? list.length + ' supplier' + (list.length === 1 ? '' : 's') + ' · ~$' + Math.round(total).toLocaleString() : 'nothing is due now') + '</span>' +
+      '<span class="spacer"></span><span style="color:var(--text3);font-size:12px">' + (draftsOpen ? 'hide' : 'check') + '</span></div>' +
+    (!draftsOpen ? '' : '<div class="lt-body">' +
+      '<p class="lt-hint">One for each supplier, with what is due now and not in stock or on order. Press Check it and go through the parts: change a number if it is wrong, and tick a part that was already ordered. Then press Make PO and place the order. Nothing goes to the supplier by itself.</p>' +
+      list.map(row).join('') +
+      (noOne.length ? '<p class="lt-hint"><b>Not in a draft:</b> ' + noOne.length + ' part' + (noOne.length === 1 ? '' : 's') + ' due now' + (gap ? ', ~$' + Math.round(gap).toLocaleString() + ',' : '') + ' with no supplier we can trust. <button class="btn btn-ghost btn-sm" onclick="draftPick()">Pick a supplier</button></p>' : '') +
+      (held ? '<p class="lt-hint"><b>On hold:</b> ' + [...new Set(rows.flatMap(r => r.jobs).map(j => j.number).filter(n => PO_HOLD.has(numKey(n))))].map(esc).join(', ') + ' is left out until Trevor says go.</p>' : '') +
+      '</div>') + '</div>';
+}
+function draftCheck(i) {
+  const v = vendorRefs.find(x => vKey(x) === vKey(draftRefs[i])); if (!v) return;
+  const d = draftOf(v, true);
+  if (!d.auto && !d.extra.length && !Object.keys(d.qty).length) { d.auto = true; d.mine = {}; }
+  openVendors.add(v); saveOpenVendors(); render(); saveDraft();
+  const el = document.getElementById('ven' + vendorRefs.indexOf(v)); if (el) el.scrollIntoView({ block: 'start' });
+}
+function draftPick() { supOpen = true; render(); const el = document.getElementById('supFind'); if (el) el.scrollIntoView({ block: 'center' }); }
 function poClear(vi) { delete poDraft[vKey(vendorRefs[vi])]; saveDraft(); render(); }
 function poSearch(vi, q) {
   poFind = { v: vendorRefs[vi], q };
