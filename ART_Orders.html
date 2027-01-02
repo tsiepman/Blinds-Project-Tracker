@@ -171,6 +171,7 @@
   .po-list { padding: 12px 16px 6px; border-bottom: 1px solid var(--border); }
   .po-list .w { width: 74px; text-align: right; padding: 5px 7px; font-size: 13px; }
   .po-list label, .po-foot .sm2 { font-size: 11.5px; color: var(--text3); font-weight: 400; }
+  .po-in { display: flex; gap: 12px; flex-wrap: wrap; }
   .po-foot { padding: 12px 16px 6px; background: var(--surface2); }
   .po-undo { background: var(--yellow-dim); color: var(--yellow); border-radius: var(--radius); padding: 9px 14px; margin-bottom: 14px; font-size: 13px; }
 
@@ -336,7 +337,7 @@ async function load() {
       try { catalogVendors = JSON.parse((row('vendors') || {}).DataJson || '[]'); } catch { catalogVendors = []; }
       try { stockOverrides = (JSON.parse((row('stock') || {}).DataJson || '{}') || {}).overrides || {}; } catch { stockOverrides = {}; }
       supplierRules = readRules((row('suppliers') || {}).DataJson);
-      setPos(st.map(readPo).filter(Boolean)); poUndo = null;
+      setRows(st); poUndo = null;
     } catch (e) { /* list not created yet: nothing matched by hand */ }
     await loadQuickBooks();
     itemSuppliers = null;
@@ -700,7 +701,7 @@ function render() {
     vendors.get(v).push(r);
   }
   // A supplier with an open PO or a started order shows even when no job needs anything from them.
-  for (const v of [...pos.filter(poIsOpen).map(po => po.vendor), ...Object.values(poDraft).filter(d => d.keep || d.extra.length).map(d => d.v)])
+  for (const v of [...pos.filter(poShows).map(po => po.vendor), ...Object.values(poDraft).filter(d => d.keep || d.extra.length).map(d => d.v)])
     if (![...vendors.keys()].some(k => vKey(k) === vKey(v))) vendors.set(v, []);
   const rankOf = { late: 0, soon: 1, ok: 2, none: 3 };
   // Vendors with something late float to the top.
@@ -1166,10 +1167,14 @@ async function loadQuickBooks() {
   } catch (e) { qbWhy = 'The QuickBooks stock file could not be read.'; console.warn('stock:', e.message); }
 }
 
+// The file's "on order" includes the POs made on this page, as they stood when it was written. This
+// page knows them to the minute, so that part comes off and its own count goes on.
+function otherOrders(r) { return Math.max(0, (Number(r.onOrder) || 0) - (Number(r.onPage) || 0)); }
+
 function setQuickBooks(file) {
   if (!/^QuickBooks/.test(file.source || '') || !file.left) { qbWhy = 'The stock file is still an old RepairQ report. Run Stock snapshot with "write" ticked.'; return; }
-  const all = [...(file.rows || []).map(r => ({ name: r.model, mfr: r.mfr, stock: Number(r.stock) || 0, onOrder: Number(r.onOrder) || 0, counted: true })),
-    ...(file.untracked || []).map(r => ({ name: r.model, mfr: r.mfr, stock: 0, onOrder: Number(r.onOrder) || 0, counted: false }))].filter(x => x.name);
+  const all = [...(file.rows || []).map(r => ({ name: r.model, mfr: r.mfr, stock: Number(r.stock) || 0, onOrder: otherOrders(r), counted: true })),
+    ...(file.untracked || []).map(r => ({ name: r.model, mfr: r.mfr, stock: 0, onOrder: otherOrders(r), counted: false }))].filter(x => x.name);
   // The same name twice is one product entered twice (one filed under a category), so add them up.
   const once = new Map();
   for (const x of all) {
@@ -1180,6 +1185,7 @@ function setQuickBooks(file) {
   const list = [...once.values()];
   // A key that fits two items identifies neither.
   const index = keyOf => { const m = new Map(); for (const x of list) { const k = keyOf(x); if (k) m.set(k, m.has(k) ? null : x); } return m; };
+  poOpenBy = null;
   qb = { asOf: file.asOf, items: list, byName: index(x => nameKey(x.name)), bySku: index(x => norm(x.mfr)), loose: index(x => norm(x.name)),
     left: new Map(Object.entries(file.left).map(([job, m]) => [numKey(job), new Map(Object.entries(m).map(([k, q]) => [nameKey(k), Number(q) || 0]))])) };
   stockAsOf = file.asOf || '';
@@ -1431,11 +1437,14 @@ async function changeRules(change) {
    row, Title "PO 1002", so two people saving at once cannot overwrite each other. Each line keeps:
 
      qty    ordered                 jobs   which jobs it is for, soonest first
-     got    arrived (not built yet: receiving makes a bill in QuickBooks, see the Job Flow page)
      off    not coming after all    the rest of qty, past the jobs, is for stock
 
-   What is still coming counts as "on order" here until the PO is in QuickBooks. From then on the
-   stock file counts it, so qbo must be set on the PO at the same moment or it counts twice. */
+   Each delivery is a row of its own, Title "PO 1002 in", DataJson { po: <row id>, at, by, lines:
+   [{key, qty}], undone }. Rows are only added, so two people receiving cannot overwrite each other.
+   got on a line is added up from them and never saved.
+
+   The Receiving job (Art-billing, receive.mjs) turns deliveries into bills in QuickBooks, and writes
+   what it did in the row "posync". This page only reads that one. */
 const PO_FIRST = 1002;                             // PO 1001 was made in QuickBooks by hand
 const PO_HOLD = new Set(['ADVAN3991']);            // not to be ordered for until Trevor says
 let pos = [], poOpenBy = null, poRefs = [], poRows = [];
@@ -1445,18 +1454,65 @@ let poDraft = (() => { try { return JSON.parse(localStorage.getItem('orders.poDr
 const vKey = v => String(v ?? '').trim().toLowerCase();
 const coming = l => Math.max(0, l.qty - l.got - l.off);
 const poIsOpen = po => po.lines.some(l => coming(l) > 0);
+let arrivals = [], poSync = { po: {}, got: {}, why: {} }, recv = {};      // recv: numbers typed but not saved, by PO row
+const arrivalsOf = po => arrivals.filter(a => String(a.po) === String(po.id) && !a.undone);
+const inQb = a => (poSync.got[a.id] || {}).s === 'done', sending = a => (poSync.got[a.id] || {}).s === 'sending';
+/* A finished PO stays in sight for two weeks, and for as long as QuickBooks does not have all of it. */
+const poShows = po => poIsOpen(po) || arrivalsOf(po).some(a => !inQb(a) || Date.now() - new Date(a.at) < 14 * 864e5);
 function readPo(i) {
   const f = i.fields || {}, m = /^PO (\d+)$/.exec(f.Title || ''); if (!m) return null;
   try { const d = JSON.parse(f.DataJson); return Array.isArray(d.lines) ? { ...d, id: i.id, no: Number(m[1]) } : null; } catch { return null; }
 }
-function setPos(list) { pos = list.sort((a, b) => a.no - b.no); poOpenBy = null; }
-function poData(po) { const { id, no, ...d } = po; return JSON.stringify(d); }
+function readArrival(i) {
+  const f = i.fields || {}; if (!/^PO \d+ in$/.test(f.Title || '')) return null;
+  try { const d = JSON.parse(f.DataJson); return Array.isArray(d.lines) ? { ...d, id: i.id } : null; } catch { return null; }
+}
+/* Everything about POs, from the rows of the list. */
+function setRows(st) {
+  arrivals = st.map(readArrival).filter(Boolean);
+  const sync = st.find(i => (i.fields || {}).Title === 'posync');
+  let d = {}; try { d = JSON.parse((sync && sync.fields.DataJson) || '{}') || {}; } catch {}
+  poSync = { live: !!sync, po: d.po || {}, got: d.got || {}, why: d.why || {} };
+  setPos(st.map(readPo).filter(Boolean));
+}
+function setPos(list) {
+  pos = list.sort((a, b) => a.no - b.no); poOpenBy = null;
+  for (const po of pos) {
+    for (const l of po.lines) l.got = 0;
+    for (const a of arrivalsOf(po)) for (const x of a.lines) { const l = po.lines.find(y => y.key === x.key); if (l) l.got += x.qty; }
+  }
+}
+function poData(po) { const { id, no, ...d } = po; return JSON.stringify({ ...d, lines: d.lines.map(({ got, ...l }) => l) }); }
 
-/* How many of a part are on POs made here and still coming. */
+/* A part that was new to QuickBooks when it was ordered has an item now. Same part, so same key. */
+function poKey(l) {
+  if (l.item) return l.key;
+  const item = findItem({ model: l.name, mfr: l.mfr, acct: '' });
+  return item ? pickKey({ item }) : l.key;
+}
+/* Here, but not in the stock figure: QuickBooks has no bill for it yet, or the stock file is older
+   than the bill. A part QuickBooks never counts is held for the jobs it came for, while they need it. */
+function landed(l, po) {
+  const x = qb && findItem({ model: l.item || l.name, mfr: l.mfr, acct: l.item || '' });
+  if (x && !x.counted) {
+    let left = l.got, n = 0;
+    for (const j of l.jobs) {
+      const q = Math.min(j.qty, left); left -= q;
+      n += Math.min(q, (qb.left.get(numKey(j.number)) || new Map()).get(nameKey(x.name)) || 0);
+    }
+    return n;
+  }
+  return arrivalsOf(po).reduce((n, a) => {
+    const y = a.lines.find(z => z.key === l.key), g = poSync.got[a.id] || {};
+    return n + (y && (!x || g.s !== 'done' || !stockAsOf || g.at > stockAsOf) ? y.qty : 0);
+  }, 0);
+}
+
+/* How many of a part are on POs made here: still coming, or here and not in the stock figure yet. */
 function onPos(key) {
   if (!poOpenBy) {
     poOpenBy = new Map();
-    for (const po of pos) if (!po.qbo) for (const l of po.lines) poOpenBy.set(l.key, (poOpenBy.get(l.key) || 0) + coming(l));
+    for (const po of pos) for (const l of po.lines) { const k = poKey(l); poOpenBy.set(k, (poOpenBy.get(k) || 0) + coming(l) + landed(l, po)); }
   }
   return poOpenBy.get(key) || 0;
 }
@@ -1464,7 +1520,7 @@ function onPos(key) {
 function onPosForJob(number, key) {
   let n = 0;
   for (const po of pos) for (const l of po.lines) {
-    if (l.key !== key) continue;
+    if (poKey(l) !== key) continue;
     let left = l.qty - l.off;
     for (const j of l.jobs) { const q = Math.min(j.qty, left); left -= q; if (numKey(j.number) === numKey(number)) n += q; }
   }
@@ -1515,7 +1571,7 @@ function draftLines(v, rows) {
   return [...want].map(([key, { r, x, q }]) => {
     const s = r ? shareOut(r, q) : { jobs: [], stock: q }, item = r ? (r.item ? r.item.name : '') : x.item;
     return { key, name: item || (r ? r.model : x.name), item: item || '', mfr: (r ? (r.item && r.item.mfr) || r.mfr : x.mfr) || '', desc: (r ? r.desc : x.desc) || '',
-      qty: q, got: 0, off: 0, cost: (r ? r.cost : x.cost) || 0, bulk: !!(r ? r.bulk : x.bulk), jobs: s.jobs };
+      qty: q, off: 0, got: 0, cost: (r ? r.cost : x.cost) || 0, bulk: !!(r ? r.bulk : x.bulk), jobs: s.jobs };
   });
 }
 
@@ -1565,26 +1621,49 @@ function poHitList(vi, q) {
 
 /* A supplier's open POs, each opening to its parts. */
 function poSection(v) {
-  const mine = pos.filter(po => vKey(po.vendor) === vKey(v) && poIsOpen(po)); if (!mine.length) return '';
-  return '<div class="po-list"><div class="mini" style="margin-bottom:6px"><b>Open POs</b></div>' + mine.map(po => {
-    const i = poRefs.push(po) - 1, open = poOpen.has(po.no), all = po.lines.reduce((n, l) => n + l.qty - l.off, 0), got = po.lines.reduce((n, l) => n + l.got, 0);
-    const n = po.lines.filter(l => l.qty > l.off).length;
-    return '<div class="tk"><div class="tk-h" role="button" tabindex="0" aria-expanded="' + open + '" onclick="poToggle(' + i + ')" onkeydown="if(event.target===this&&(event.key===\'Enter\'||event.key===\' \')){event.preventDefault();poToggle(' + i + ')}">' +
-      '<span class="job-chev">' + (open ? '▾' : '▸') + '</span><span class="tk-n"><b>PO ' + po.no + '</b> · ' + fmtY(new Date(po.at)) + (po.by ? ' · ' + esc(po.by) : '') +
-      '<div class="mini">' + n + ' part' + (n === 1 ? '' : 's') + '</div></span><span class="tag ' + (got ? 't-soon' : 't-none') + '">' + got.toLocaleString() + ' of ' + all.toLocaleString() + ' arrived</span></div>' +
-      (!open ? '' : po.lines.map((l, k) => {
-        let left = l.qty - l.off; const who = l.jobs.map(j => { const q = Math.min(j.qty, left); left -= q; return q > 0 ? qty(q, l.bulk) + ' for ' + esc(j.number) : ''; }).filter(Boolean);
-        if (left > 0) who.push(qty(left, l.bulk) + ' for stock');
-        return '<div class="tk-l"><span class="tk-n"' + (coming(l) || l.got ? '' : ' style="opacity:.5;text-decoration:line-through"') + '><b>' + qty(l.qty, l.bulk) + ' × ' + esc(l.name) + '</b><div class="mini">' + esc(l.desc) + '</div><div class="mini">' + who.join(', ') + (l.item ? '' : ' · not in QuickBooks yet') + '</div></span>' +
-          '<label class="sm2">not coming <input id="po' + i + '_' + k + '" class="w" type="number" min="0" max="' + (l.qty - l.got) + '" step="1" value="' + (l.off || '') + '"' + (busy ? ' disabled' : '') + ' onchange="poOff(' + i + ',' + k + ',this.value)"></label></div>';
-      }).join('') +
-      '<div class="tk-l"><span class="tk-n mini">Receiving isn’t ready yet, and this PO is not in QuickBooks yet.</span><span class="tk-b">' +
-        '<button class="btn btn-ghost btn-sm" onclick="poCopy(' + i + ')">Copy for the supplier</button>' +
-        '<button class="btn btn-ghost btn-sm" onclick="poCancel(' + i + ')"' + (busy ? ' disabled' : '') + '>Cancel PO</button></span></div>') + '</div>';
-  }).join('') + '</div>';
+  const mine = pos.filter(po => vKey(po.vendor) === vKey(v) && poShows(po)); if (!mine.length) return '';
+  const list = (title, some) => some.length ? '<div class="mini" style="margin:0 0 6px"><b>' + title + '</b></div>' + some.map(poCard).join('') : '';
+  return '<div class="po-list">' + list('Open POs', mine.filter(poIsOpen)) + list('Arrived', mine.filter(po => !poIsOpen(po))) + '</div>';
+}
+function poCard(po) {
+  const i = poRefs.push(po) - 1, open = poOpen.has(po.no), all = po.lines.reduce((n, l) => n + l.qty - l.off, 0), got = po.lines.reduce((n, l) => n + l.got, 0);
+  const n = po.lines.filter(l => l.qty > l.off).length, isOpen = poIsOpen(po), typed = recv[po.id] || {}, any = Object.values(typed).some(q => q > 0);
+  const why = poSync.why[po.id];
+  return '<div class="tk"><div class="tk-h" role="button" tabindex="0" aria-expanded="' + open + '" onclick="poToggle(' + i + ')" onkeydown="if(event.target===this&&(event.key===\'Enter\'||event.key===\' \')){event.preventDefault();poToggle(' + i + ')}">' +
+    '<span class="job-chev">' + (open ? '▾' : '▸') + '</span><span class="tk-n"><b>PO ' + po.no + '</b> · ' + fmtY(new Date(po.at)) + (po.by ? ' · ' + esc(po.by) : '') +
+    '<div class="mini">' + n + ' part' + (n === 1 ? '' : 's') + (why ? ' · <span class="oth">QuickBooks is waiting</span>' : '') + '</div></span><span class="tag ' + (!got ? 't-none' : isOpen ? 't-soon' : 't-done') + '">' + got.toLocaleString() + ' of ' + all.toLocaleString() + ' arrived</span></div>' +
+    (!open ? '' : po.lines.map((l, k) => {
+      let left = l.qty - l.off; const who = l.jobs.map(j => { const q = Math.min(j.qty, left); left -= q; return q > 0 ? qty(q, l.bulk) + ' for ' + esc(j.number) : ''; }).filter(Boolean);
+      if (left > 0) who.push(qty(left, l.bulk) + ' for stock');
+      const c = coming(l), tail = [l.got ? qty(l.got, l.bulk) + ' arrived' : '', l.got && c ? qty(c, l.bulk) + ' still to come' : ''].filter(Boolean).join(', ');
+      return '<div class="tk-l"><span class="tk-n"' + (c || l.got ? '' : ' style="opacity:.5;text-decoration:line-through"') + '><b>' + qty(l.qty, l.bulk) + ' × ' + esc(l.name) + '</b>' + (tail ? ' <span class="tag ' + (c ? 't-soon' : 't-done') + '">' + tail + '</span>' : '') +
+        '<div class="mini">' + esc(l.desc) + '</div><div class="mini">' + who.join(', ') + (poKey(l).startsWith('qb:') ? '' : ' · not in QuickBooks yet') + '</div></span>' +
+        '<span class="po-in">' + (c ? '<label class="sm2">arrived <input id="pa' + i + '_' + k + '" class="w" type="number" min="0" max="' + c + '" step="1" value="' + (typed[l.key] || '') + '"' + (busy ? ' disabled' : '') + ' oninput="poCame(' + i + ',' + k + ',this)"></label>' : '') +
+        (c || l.off ? '<label class="sm2">not coming <input id="po' + i + '_' + k + '" class="w" type="number" min="0" max="' + (l.qty - l.got) + '" step="1" value="' + (l.off || '') + '"' + (busy ? ' disabled' : '') + ' onchange="poOff(' + i + ',' + k + ',this.value)"></label>' : '') + '</span></div>';
+    }).join('') +
+    arrivalsOf(po).map(a => {
+      const g = poSync.got[a.id] || {}, m = arrivals.indexOf(a);
+      return '<div class="tk-l"><span class="tk-n mini"><b>' + fmtY(new Date(a.at)) + (a.by ? ' · ' + esc(a.by) : '') + '</b> received ' +
+        a.lines.map(x => { const l = po.lines.find(y => y.key === x.key) || { name: '?' }; return qty(x.qty, l.bulk) + ' × ' + esc(l.name); }).join(', ') +
+        '<br>' + (g.s === 'done' ? 'In QuickBooks, bill ' + esc(g.doc) : 'Not in QuickBooks yet') + '</span>' +
+        (g.s === 'done' || g.s === 'sending' ? '' : '<span class="tk-b"><button class="btn btn-ghost btn-sm" onclick="poUnreceive(' + m + ')"' + (busy ? ' disabled' : '') + '>Undo</button></span>') + '</div>';
+    }).join('') +
+    (why ? '<div class="tk-l"><span class="tk-n mini oth">QuickBooks is waiting: ' + esc(why) + '. Tell Trevor.</span></div>' : '') +
+    (isOpen ? '<div class="tk-l"><span class="tk-b">' +
+      '<button class="btn btn-sm" id="pr' + i + '" onclick="poReceive(' + i + ')"' + (any && !busy ? '' : ' disabled') + '>Save what arrived</button>' +
+      '<button class="btn btn-ghost btn-sm" onclick="poReceive(' + i + ',true)"' + (busy ? ' disabled' : '') + '>' + (got ? 'The rest arrived' : 'All of it arrived') + '</button></span><span class="tk-b" style="margin-left:auto">' +
+      '<button class="btn btn-ghost btn-sm" onclick="poCopy(' + i + ')">Copy for the supplier</button>' +
+      '<button class="btn btn-ghost btn-sm" onclick="poCancel(' + i + ')"' + (busy ? ' disabled' : '') + '>' + (got ? 'Cancel the rest' : 'Cancel PO') + '</button></span></div>' : '')) + '</div>';
+}
+/* Typed, not saved. Only the button is redrawn, so the other boxes keep what is in them. */
+function poCame(i, k, el) {
+  const po = poRefs[i], l = po && po.lines[k]; if (!l) return;
+  const t = recv[po.id] = recv[po.id] || {}, q = wholeQty(el.value);
+  q ? t[l.key] = q : delete t[l.key];
+  const b = document.getElementById('pr' + i); if (b) b.disabled = busy || !Object.keys(t).length;
 }
 function poUndoBar() {
-  return poUndo ? '<div class="po-undo">PO ' + poUndo.no + ' is cancelled and its parts are back on the list. <button class="btn btn-ghost btn-sm" onclick="poUncancel()"' + (busy ? ' disabled' : '') + '>Undo</button></div>' : '';
+  return poUndo ? '<div class="po-undo">PO ' + poUndo.no + ' is cancelled. What had not arrived is back on the list. <button class="btn btn-ghost btn-sm" onclick="poUncancel()"' + (busy ? ' disabled' : '') + '>Undo</button></div>' : '';
 }
 /* Ordering for stock from somebody with nothing on the list. */
 function poOther(shown) {
@@ -1634,16 +1713,16 @@ async function poBase() { return '/sites/' + siteId + '/lists/' + await listId(L
 async function makePo(vi) {
   const v = vendorRefs[vi], lines = v ? draftLines(v, poRows[vi] || []) : []; if (!lines.length) return;
   if (busy) { toast('Still saving the last change — try again in a moment', true); return; }
-  const po = { v: 1, vendor: v, at: new Date().toISOString(), by: whoAmI(), qbo: '', lines };
+  const po = { v: 1, vendor: v, at: new Date().toISOString(), by: whoAmI(), lines };
   const next = list => Math.max(PO_FIRST - 1, ...list.map(x => x.no)) + 1;
   busy = true;
   try {
     if (usingSample) { po.no = next(pos); po.id = 'demo' + po.no; setPos([...pos, po]); }
     else {
       // Read first: somebody else may have just ordered the same part.
-      const now = (await items(LIST.stock)).map(readPo).filter(Boolean), known = new Map(pos.map(x => [x.no, x]));
-      const clash = now.find(x => !known.has(x.no) && x.lines.some(l => coming(l) && lines.some(m => m.key === l.key)));
-      setPos(now);
+      const known = new Map(pos.map(x => [x.no, x])); setRows(await items(LIST.stock));
+      const now = pos;
+      const clash = now.find(x => !known.has(x.no) && x.lines.some(l => coming(l) && lines.some(m => m.key === poKey(l))));
       if (clash) { toast((clash.by || 'Somebody') + ' just put one of these on PO ' + clash.no + '. Check the numbers, then make the PO again.', true); return; }
       po.no = next(now);
       const made = await graph('POST', await poBase(), { fields: { Title: 'PO ' + po.no, DataJson: poData(po) } });
@@ -1674,14 +1753,69 @@ async function changePo(po, change) {
   if (usingSample) { change(po); setPos(pos); return true; }
   busy = true;
   try {
-    const url = await poBase() + '/' + po.id, now = readPo(await graph('GET', url + '?expand=fields') || {});
+    setRows(await items(LIST.stock));
+    const now = pos.find(x => x.id === po.id);
     if (!now) throw new Error('could not read PO ' + po.no);
+    const was = now.lines.map(l => l.off);
     change(now);
-    if (!await graph('PATCH', url + '/fields', { DataJson: poData(now) })) return false;
-    setPos(pos.map(x => x.id === po.id ? now : x));
+    try { if (!await graph('PATCH', await poBase() + '/' + po.id + '/fields', { DataJson: poData(now) })) throw new Error('not signed in'); }
+    catch (e) { now.lines.forEach((l, k) => { l.off = was[k]; }); throw e; }
+    setPos(pos);
     return true;
   } catch (e) { console.warn('PO:', e.message); toast('That did not save. Press Refresh and try again.', true); return false; }
   finally { busy = false; }
+}
+
+/* Save one delivery. all: everything still to come on the PO. */
+async function poReceive(i, all) {
+  const was = poRefs[i]; if (!was) return;
+  if (busy) { toast('Still saving the last change — try again in a moment', true); return; }
+  const want = all ? was.lines.filter(l => coming(l)).map(l => ({ key: l.key, qty: coming(l) }))
+    : was.lines.map(l => ({ key: l.key, qty: (recv[was.id] || {})[l.key] || 0 })).filter(x => x.qty > 0);
+  if (!want.length) return;
+  // Somebody else may have received some of it since this page was opened.
+  const over = po => { const x = want.find(w => { const l = po.lines.find(y => y.key === w.key); return !l || w.qty > coming(l); }); return x && (po.lines.find(y => y.key === x.key) || null); };
+  const no = l => toast(l ? 'Only ' + coming(l) + ' of ' + l.name + ' ' + (coming(l) === 1 ? 'is' : 'are') + ' still to come on PO ' + was.no + '. Check the numbers.' : 'PO ' + was.no + ' has changed. Check the numbers.', true);
+  const early = over(was); if (early !== undefined) { no(early); return; }
+  const data = { v: 1, po: was.id, at: new Date().toISOString(), by: whoAmI(), lines: want };
+  busy = true; let saved = false;
+  try {
+    if (usingSample) { arrivals.push({ ...data, id: 'demo' + (arrivals.length + 1) }); setPos(pos); saved = true; }
+    else {
+      setRows(await items(LIST.stock));
+      const po = pos.find(x => x.id === was.id), late = po ? over(po) : null;
+      if (late !== undefined) { no(late); return; }
+      const made = await graph('POST', await poBase(), { fields: { Title: 'PO ' + po.no + ' in', DataJson: JSON.stringify(data) } });
+      if (!made) return;                                // redirecting to sign in
+      arrivals.push({ ...data, id: made.id }); setPos(pos); saved = true;
+    }
+    delete recv[was.id]; poOpen.add(was.no);
+    const now = pos.find(x => x.id === was.id), rest = now.lines.reduce((n, l) => n + coming(l), 0);
+    toast('✓ Saved. ' + (rest ? rest.toLocaleString() + ' still to come on PO ' + was.no : 'PO ' + was.no + ' is all here'));
+  } catch (e) {
+    console.warn('arrived:', e.message);
+    toast(saved ? 'Saved. Press Refresh.' : 'That may not have saved. Press Refresh and look at PO ' + was.no + ' before trying again.', true);
+  } finally { busy = false; render(); }
+}
+/* A delivery marked by mistake. Not once QuickBooks has it: then the bill has to go too. */
+async function poUnreceive(m) {
+  const a = arrivals[m]; if (!a) return;
+  if (busy) { toast('Still saving the last change — try again in a moment', true); return; }
+  busy = true;
+  try {
+    if (usingSample) a.undone = new Date().toISOString();
+    else {
+      setRows(await items(LIST.stock));
+      const now = arrivals.find(x => x.id === a.id);
+      if (!now) throw new Error('not found');
+      if (inQb(now) || sending(now)) { toast('QuickBooks already has that one. Ask Trevor to take the bill out.', true); return; }
+      const { id, ...d } = now, undone = new Date().toISOString();
+      if (!await graph('PATCH', await poBase() + '/' + id + '/fields', { DataJson: JSON.stringify({ ...d, undone, undoneBy: whoAmI() }) })) return;
+      now.undone = undone;
+    }
+    setPos(pos); toast('✓ Undone. Those are still to come.');
+  } catch (e) { console.warn('undo:', e.message); toast('That did not save. Press Refresh and try again.', true); }
+  finally { busy = false; render(); }
 }
 function poToggle(i) { const po = poRefs[i]; if (!po) return; poOpen.has(po.no) ? poOpen.delete(po.no) : poOpen.add(po.no); render(); }
 async function poOff(i, k, raw) {
@@ -1692,7 +1826,7 @@ async function poOff(i, k, raw) {
 async function poCancel(i) {
   const po = poRefs[i]; if (!po) return;
   const was = po.lines.map(l => l.off);
-  if (await changePo(po, x => x.lines.forEach(l => { l.off = l.qty - l.got; }))) { poUndo = { id: po.id, no: po.no, was }; toast('PO ' + po.no + ' cancelled. Tell ' + po.vendor + '.'); }
+  if (await changePo(po, x => x.lines.forEach(l => { l.off = l.qty - l.got; }))) { poUndo = { id: po.id, no: po.no, was }; toast((po.lines.some(l => l.got) ? 'The rest of PO ' : 'PO ') + po.no + ' cancelled. Tell ' + po.vendor + '.'); }
   render();
 }
 async function poUncancel() {
@@ -1764,13 +1898,13 @@ function fixSearch(i, q) {
 }
 async function fixPick(i, n) {
   const r = fixRefs[i], h = (fixHits[i] || [])[n]; if (!r || !h) return;
-  stockOverrides[norm(r.model)] = 'qb:' + h.name; itemSuppliers = null; itemsFound = new Map();
+  stockOverrides[norm(r.model)] = 'qb:' + h.name; itemSuppliers = null; itemsFound = new Map(); poOpenBy = null;
   fixQ = {}; fixHits = {};
   if (await saveOverrides()) toast('✓ ' + r.model + ' matched to ' + h.name);
   render();
 }
 async function fixClear(model) {
-  delete stockOverrides[model]; itemSuppliers = null; itemsFound = new Map();
+  delete stockOverrides[model]; itemSuppliers = null; itemsFound = new Map(); poOpenBy = null;
   if (await saveOverrides()) toast('Match removed');
   render();
 }
@@ -2008,7 +2142,7 @@ function lineHtml(r) {
     '<div class="line-num"><span class="lbl">on order</span>' +
       (!stockAsOf ? '<b class="dim">—</b>'
         : r.stock === null && !r.onPo ? '<b class="dim">?</b>'
-        : '<b' + (r.onOrder > 0 ? '' : ' class="dim"') + ' title="On an open purchase order">' + qty(r.onOrder, r.bulk) + '</b>') + '</div>' +
+        : '<b' + (r.onOrder > 0 ? '' : ' class="dim"') + ' title="On a purchase order, or arrived and not in the stock figure yet">' + qty(r.onOrder, r.bulk) + '</b>') + '</div>' +
     '<div class="line-num"><span class="lbl">needed</span><b>' + qty(r.qty, r.bulk) + '</b></div>' +
     // Split so a supplier order can be placed for what is actually due, and the rest is
     // still visible rather than hidden until it is late.
