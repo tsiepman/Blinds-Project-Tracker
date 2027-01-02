@@ -328,6 +328,7 @@ async function load() {
       const row = t => (st.find(i => (i.fields || {}).Title === t) || {}).fields;
       try { catalogVendors = JSON.parse((row('vendors') || {}).DataJson || '[]'); } catch { catalogVendors = []; }
       try { stockOverrides = (JSON.parse((row('stock') || {}).DataJson || '{}') || {}).overrides || {}; } catch { stockOverrides = {}; }
+      supplierRules = readRules((row('suppliers') || {}).DataJson);
     } catch (e) { /* list not created yet: nothing matched by hand */ }
     await loadQuickBooks();
     usingSample = false;
@@ -503,7 +504,7 @@ function linesOf(p) {
    rough-in is the part that has usually gone out. */
 function jobLines(p) {
   const all = linesOf(p).map(l => ({ ...l, full: Math.ceil(Number(l.qty) || 0), key: lineKey(p, l),
-    phase: l.phase === 'roughIn' ? 'roughIn' : 'finish', item: findItem(l) })).filter(l => l.full > 0);
+    phase: l.phase === 'roughIn' ? 'roughIn' : 'finish', item: findItem(l) })).map(l => ({ ...l, ...supplierOf(l) })).filter(l => l.full > 0);
   const est = qb ? qb.left.get(numKey(p.ProjectNumber || p.Title || '')) : null;
   if (qb && !est && !showNoEst) return null;
   const avail = est ? new Map(est) : null;
@@ -544,7 +545,7 @@ function build() {
         // Where the vendor came from. 'project' means the item's frozen snapshot is in
         // use because the catalog has no vendor for this product — so it is a catalog
         // record worth fixing, and this line will change once you do.
-        vendorSource: l.vendorSource || '',
+        vendorSource: l.vendorSource || '', was: l.was || '', maker: l.manufacturer || '',
         // Wire is measured in feet, not counted in pieces. A job with 33 Cat6 runs is
         // 3,245 ft, and ordering "33" of anything would be badly short.
         bulk: !!l.bulk,
@@ -552,7 +553,9 @@ function build() {
         cost: Number(l.cost) || 0, qty: 0, jobs: [], needBy: null, orderBy: null
       };
       row.qty += need - have;
-      if (!row.vendor && l.vendor) { row.vendor = l.vendor; row.vendorSource = l.vendorSource || ''; }
+      // An old quote's spelling must not decide the supplier for a part the catalog knows.
+      if (l.vendor && SUPPLIER_RANK[l.vendorSource || ''] > (row.vendor ? SUPPLIER_RANK[row.vendorSource] : -1)) { row.vendor = l.vendor; row.vendorSource = l.vendorSource || ''; }
+      row.was = row.was || l.was || ''; row.maker = row.maker || l.manufacturer || '';
       row.jobs.push({ name: p.ProjectName || p.ProjectNumber || '', number: p.ProjectNumber || '',
         client: p.Client || '', qty: need - have, have, full: l.full, key: lkey, needBy });
       if (needBy && (!row.needBy || needBy < row.needBy)) row.needBy = needBy;
@@ -723,10 +726,10 @@ function render() {
       tot('', '$' + Math.round(nowValue).toLocaleString(), 'est. cost to order now') +
       tot('', toBuy.length, 'lines in the window') +
       tot('', '$' + Math.round(value).toLocaleString(), stockAsOf ? 'est. cost, now and later' : 'est. cost if all bought') +
-      tot('', toBuy.filter(r => !r.vendor || r.vendorSource === 'project').length, 'vendor to fix') +
+      tot('', toBuy.filter(needsSupplier).length, 'supplier to pick') +
     '</div>' +
     (covered.length ? '<div style="margin:-6px 0 14px"><button class="btn btn-ghost btn-sm" onclick="toggleCovered()">' + (showCovered ? 'Hide' : 'Show') + ' ' + covered.length + ' line' + (covered.length === 1 ? '' : 's') + ' covered by stock</button></div>' : '') +
-    stockPanel() + ticksPanel() + fixPanel(built) + unmatchedPanel() + leadPanel() + body + '</div>';
+    stockPanel() + supplierPanel(toBuy) + ticksPanel() + fixPanel(built) + unmatchedPanel() + leadPanel() + body + '</div>';
 }
 
 /* ---------- by job ----------
@@ -1053,7 +1056,7 @@ async function jobQty(i, n, raw) {
 // supplier has something to buy, not only once it falls inside the next few weeks.
 function openJobVendors() {
   const s = new Set();
-  for (const p of projects) { if (!onBoard(p)) continue; for (const l of linesOf(p)) if (l.vendor) s.add(l.vendor); }
+  for (const p of projects) { if (!onBoard(p)) continue; for (const l of linesOf(p)) { const v = supplierOf({ ...l, item: findItem(l) }).vendor; if (v) s.add(v); } }
   return [...s].sort((a, b) => a.localeCompare(b));
 }
 
@@ -1219,6 +1222,152 @@ function stockPanel() {
     '</div></div>';
 }
 function stockToggle() { stockOpen = !stockOpen; render(); }
+
+/* ---------- suppliers ----------
+   The D-Tools catalog says who sells a part, and the quote only when the catalog does not. Both go
+   out of date, so two lists are kept here, in the StockSnapshot row "suppliers", for everybody:
+
+     closed   suppliers we no longer use. Their name never shows; the part asks for a new one.
+     picks    the supplier a person chose, by QuickBooks item, so every spelling of it follows.
+
+   A pick beats the catalog, and the catalog beats the quote. Nothing here changes D-Tools. */
+let supplierRules = { closed: [], picks: {}, added: [] };
+let supOpen = false, supRefs = [], supFind = '', supAll = false;
+const SUPPLIER_RANK = { '': 0, project: 1, catalog: 2, picked: 3 };
+const sameName = (a, b) => String(a ?? '').trim().toLowerCase() === String(b ?? '').trim().toLowerCase();
+
+function readRules(json) {
+  let r = {}; try { r = JSON.parse(json || '{}') || {}; } catch { /* unreadable: start empty */ }
+  return { closed: Array.isArray(r.closed) ? r.closed : [], picks: r.picks && typeof r.picks === 'object' ? r.picks : {}, added: Array.isArray(r.added) ? r.added : [] };
+}
+function isClosed(v) { return supplierRules.closed.some(c => sameName(c, v)); }
+// Catch-all items hold unrelated parts, so a pick on one of those is kept for that model alone.
+function pickKey(l) { return l.item && !/^(artpart|existing equipment|shipping)/i.test(l.item.name) ? 'qb:' + nameKey(l.item.name) : 'm:' + norm(l.model); }
+
+/* Who to buy a line from, and how we know. was: the name that was dropped because we stopped using it. */
+function supplierOf(l) {
+  const pick = (supplierRules.picks[pickKey(l)] || {}).v;
+  if (pick && !isClosed(pick)) return { vendor: pick, vendorSource: 'picked', was: '' };
+  if (l.vendor && isClosed(l.vendor)) return { vendor: '', vendorSource: '', was: l.vendor };
+  return { vendor: l.vendor || '', vendorSource: l.vendor ? l.vendorSource || 'catalog' : '', was: '' };
+}
+function needsSupplier(r) { return !r.vendor || r.vendorSource === 'project'; }
+
+/* Every supplier that can be picked, without the closed ones. */
+function supplierNames() {
+  const seen = new Map();
+  for (const v of [...catalogVendors, ...supplierRules.added, ...openJobVendors()]) {
+    const k = String(v).trim().toLowerCase(); if (k && !isClosed(v) && !seen.has(k)) seen.set(k, String(v).trim());
+  }
+  return [...seen.values()].sort((a, b) => a.localeCompare(b));
+}
+/* Where nearly all of a maker's other parts come from, as a suggestion only. Our own name is on
+   anything nobody filled in, so it says nothing. */
+function usualSuppliers() {
+  const by = new Map();
+  for (const p of projects) for (const l of linesOf(p)) {
+    const m = String(l.manufacturer || '').trim().toLowerCase();
+    if (!m || /^advance electronics/.test(m) || !l.vendor || l.vendorSource !== 'catalog' || isClosed(l.vendor)) continue;
+    const t = by.get(m) || new Map(); by.set(m, t.set(l.vendor, (t.get(l.vendor) || new Set()).add(l.model)));
+  }
+  const out = new Map();
+  for (const [m, t] of by) {
+    const all = [...t.values()].reduce((n, x) => n + x.size, 0), [v, x] = [...t].sort((a, b) => b[1].size - a[1].size)[0];
+    if (x.size >= all * 0.8) out.set(m, v);
+  }
+  return out;
+}
+
+function supplierPanel(rows) {
+  const all = rows.filter(needsSupplier).sort((a, b) => (b.order * b.cost) - (a.order * a.cost));
+  const q = supFind.trim().toLowerCase();
+  const found = q ? all.filter(r => (r.model + ' ' + r.desc + ' ' + r.maker).toLowerCase().includes(q)) : all;
+  supRefs = supAll || q ? found : found.slice(0, 15);
+  const names = supOpen ? supplierNames() : [], usual = supOpen ? usualSuppliers() : new Map();
+  const opts = list => list.map(v => '<option value="' + esc(v) + '">' + esc(v) + '</option>').join('');
+  supRefs = supRefs.map(r => ({ ...r, hint: r.vendor || usual.get(r.maker.trim().toLowerCase()) || '' }));
+  const row = (r, i) => '<div class="lt-row" style="align-items:flex-start">' +
+      '<span style="flex:1 1 220px;min-width:0"><b>' + esc(r.model) + '</b><div class="mini">' + esc([r.maker, r.desc].filter(Boolean).join(' · ').slice(0, 110)) + '</div>' +
+        '<div class="mini">' + qty(r.order, r.bulk) + ' to buy' + (r.was ? ' · was ' + esc(r.was) : '') + '</div></span>' +
+      '<span style="flex:1 1 260px;min-width:0"><select aria-label="Supplier for ' + esc(r.model) + '" style="width:100%" onchange="supPick(' + i + ',this.value)">' +
+        '<option value="">— pick a supplier —</option>' + opts(names) + '</select>' +
+        (r.hint ? '<div class="fix-hits"><button class="btn btn-ghost btn-sm" onclick="supHint(' + i + ')">Use ' + esc(r.hint) + ' <span class="sm2">· ' +
+          (r.vendor ? 'from the quote' : 'sells other ' + esc(r.maker) + ' parts') + '</span></button></div>' : '') + '</span></div>';
+  const picked = Object.entries(supplierRules.picks).sort((a, b) => String(a[1].n).localeCompare(String(b[1].n)));
+  return '<div class="lt' + (supOpen ? ' open' : '') + '">' +
+    '<div class="lt-head" onclick="supToggle()"><span class="panel-title">Pick a supplier</span>' +
+      '<span class="vendor-meta">' + (all.length ? all.length + ' part' + (all.length === 1 ? ' needs' : 's need') + ' one' : 'every part has one') +
+        (supplierRules.closed.length ? ' · ' + supplierRules.closed.length + ' we don’t use' : '') + '</span>' +
+      '<span class="spacer"></span><span style="color:var(--text3);font-size:12px">' + (supOpen ? 'hide' : 'pick') + '</span></div>' +
+    (!supOpen ? '' : '<div class="lt-body">' +
+      '<p class="lt-hint">These have no supplier in D-Tools, or only the one on an old quote. Pick once and it is kept for every job. It does not change D-Tools.</p>' +
+      '<div class="lt-row"><input id="supFind" style="flex:1" placeholder="Filter these parts" value="' + esc(supFind) + '" oninput="setSupFind(this.value)">' +
+        '<span class="sm2">' + (found.length > supRefs.length ? 'showing ' + supRefs.length + ' of ' + found.length + ' <button class="btn btn-ghost btn-sm" onclick="supShowAll()">Show all</button>' : found.length + ' shown') + '</span></div>' +
+      supRefs.map(row).join('') +
+      '<div class="lt-row" style="margin-top:12px"><input id="supNew" aria-label="New supplier name" style="flex:1" placeholder="Supplier not in the list? Type the name">' +
+        '<button class="btn btn-ghost btn-sm" onclick="supAdd()">Add it</button></div>' +
+      '<p class="lt-hint" style="margin-top:14px"><b>Suppliers we don’t use.</b> Nothing shows under these names, whatever the quote or D-Tools says.</p>' +
+      supplierRules.closed.map((v, i) => '<div class="lt-row"><span style="flex:1">' + esc(v) + '</span><button class="lt-del" title="Use this supplier again" onclick="supReopen(' + i + ')">×</button></div>').join('') +
+      '<div class="lt-row"><select aria-label="Supplier we don’t use" style="flex:1" onchange="supClose(this.value)"><option value="">— add a supplier we don’t use —</option>' + opts(names) + '</select></div>' +
+      (picked.length ? '<p class="lt-hint" style="margin-top:14px"><b>Picked by hand</b></p>' + picked.map(([k, x], i) =>
+        '<div class="lt-row"><span style="flex:1">' + esc(x.n || k) + ' → ' + esc(x.v) + (isClosed(x.v) ? ' <span class="tag t-soon">not used now</span>' : '') +
+        (x.by ? ' <span class="sm2">' + esc(x.by) + '</span>' : '') + '</span><button class="lt-del" title="Remove" onclick="supUnpick(' + i + ')">×</button></div>').join('') : '') +
+      '</div>') + '</div>';
+}
+
+function supToggle() { supOpen = !supOpen; render(); }
+function supShowAll() { supAll = true; render(); }
+function setSupFind(v) { supFind = v; render(); const el = document.getElementById('supFind'); if (el) { el.focus(); el.setSelectionRange(v.length, v.length); } }
+function supHint(i) { const r = supRefs[i]; if (r) supPick(i, r.hint); }
+async function supPick(i, v) {
+  const r = supRefs[i]; if (!r || !v) return;
+  const k = pickKey(r), n = r.item ? r.item.name : r.model, by = whoAmI(), at = new Date().toISOString();
+  if (await changeRules(x => { x.picks[k] = { v, n, by, at }; })) toast('✓ ' + n + ' comes from ' + v);
+  render();
+}
+async function supUnpick(i) {
+  const e = Object.entries(supplierRules.picks).sort((a, b) => String(a[1].n).localeCompare(String(b[1].n)))[i]; if (!e) return;
+  if (await changeRules(x => { delete x.picks[e[0]]; })) toast('Pick removed');
+  render();
+}
+async function supClose(v) {
+  if (!v) return;
+  if (await changeRules(x => { if (!x.closed.some(c => sameName(c, v))) x.closed.push(v); })) toast('✓ ' + v + ' will not show any more');
+  render();
+}
+async function supReopen(i) {
+  const v = supplierRules.closed[i]; if (!v) return;
+  if (await changeRules(x => { x.closed = x.closed.filter(c => !sameName(c, v)); })) toast(v + ' is back in use');
+  render();
+}
+async function supAdd() {
+  const v = String((document.getElementById('supNew') || {}).value || '').trim().replace(/\s+/g, ' '); if (!v) return;
+  const had = supplierNames().find(x => sameName(x, v));
+  if (had) { toast(had + ' is already in the list'); return; }
+  if (isClosed(v)) { toast(v + ' is on the list of suppliers we don’t use', true); return; }
+  if (await changeRules(x => { x.added.push(v); })) toast('✓ ' + v + ' added. Now pick it for the part.');
+  render();
+}
+
+/* Read the saved lists, make one change, write them back. Read first every time, because two people
+   can have this page open. Nothing changes on screen unless it saved. */
+async function changeRules(change) {
+  if (usingSample) { change(supplierRules); return true; }
+  if (busy) { toast('Still saving the last change — try again in a moment', true); return false; }
+  busy = true;
+  try {
+    const lid = await listId(LIST.stock), mine = (await items(LIST.stock)).find(i => (i.fields || {}).Title === 'suppliers');
+    const rules = readRules(mine && mine.fields.DataJson);
+    change(rules);
+    const fields = { Title: 'suppliers', DataJson: JSON.stringify({ v: 1, ...rules }) };
+    const base = '/sites/' + siteId + '/lists/' + lid + '/items';
+    const saved = mine ? await graph('PATCH', base + '/' + mine.id + '/fields', fields) : await graph('POST', base, { fields });
+    if (!saved) return false;                        // redirecting to sign in
+    supplierRules = rules;
+    return true;
+  } catch (e) { console.warn('supplier not saved:', e.message); toast('That did not save. Press Refresh and try again.', true); return false; }
+  finally { busy = false; }
+}
 
 /* ---------- products not found in QuickBooks ----------
    Shown as "?" rather than 0, and pointed at the right item once, by hand. */
@@ -1491,11 +1640,10 @@ function lineHtml(r) {
     ? '<span class="tag t-' + r.urgency + '">' + (r.days < 0 ? Math.abs(r.days) + 'd late' : r.days === 0 ? 'today' : 'in ' + r.days + 'd') + '</span>' +
       '<div style="color:var(--text3);margin-top:3px">order by ' + fmt(parseD(r.orderBy)) + '</div>'
     : '<span class="tag t-none">no dates</span>';
-  // A stale-snapshot vendor is worth surfacing: it means the catalog has no vendor for
-  // this product, so it is a one-line catalog fix that then reaches every job.
-  const stale = r.vendorSource === 'project'
-    ? ' <span class="tag t-soon" title="Vendor came from this project, not the catalog — set it in the catalog and it fixes everywhere">catalog missing vendor</span>'
-    : '';
+  // Nobody has said who sells this now: the name is off an old quote, or is one we stopped using.
+  const stale = r.vendor && r.vendorSource === 'project'
+    ? ' <span class="tag t-soon" title="The catalog has no supplier for this part, so this is from the quote. Confirm it under Pick a supplier.">supplier from an old quote</span>'
+    : !r.vendor && r.was ? ' <span class="tag t-soon">was ' + esc(r.was) + '</span>' : '';
   const cov = !done && r.stock !== null && r.order <= 0;
   return '<div class="line' + (done || cov ? ' done' : '') + '">' +
     '<div class="line-box"><input type="checkbox" aria-label="' + esc(r.model) + ' ordered"' + (done ? ' checked' : '') + (busy ? ' disabled' : '') + ' onchange="toggleRow(' + ref + ', this.checked)"></div>' +

@@ -57,7 +57,7 @@ async function main() {
   // reading that list is one small request, where reading the products means fetching
   // every message (the base catalog alone is ~9,000 product rows).
   // LINES_SHAPE goes up when orderLines() starts saving something new, so every job is rebuilt once.
-  const LINES_SHAPE = 'lines 2: QuickBooks link';
+  const LINES_SHAPE = 'lines 3: supplier from the live catalog part';
   const catalogPrint = createHash('sha1')
     .update([LINES_SHAPE, ...catalogs.map(c => c.Id)].join('\n'))
     .digest('hex').slice(0, 16);

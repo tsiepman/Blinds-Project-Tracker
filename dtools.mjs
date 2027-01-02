@@ -317,6 +317,7 @@ export async function catalogVendors(si, catalogs) {
     .map(([sku, model]) => [sku.toUpperCase(), model.toLowerCase()]));
   const map = new Map();
   const byId = new Map();                           // product id -> the key it lives under
+  const every = new Map();                          // product id -> its newest copy, retired ones too
   for (const cat of ordered) {
     const full = await si.getCatalog(cat.Id);
     // Deletions come as ids on the message that removed them. Ignoring them leaves
@@ -327,11 +328,13 @@ export async function catalogVendors(si, catalogs) {
       const key = byId.get(id);
       if (key && map.get(key)?.id === id) map.delete(key);
       byId.delete(id);
+      every.delete(id);
     }
     for (const p of full.Products ?? []) {
       if (!p.Model) continue;
       const key = p.Model.trim().toLowerCase();
-      if (ignore.has(key)) continue;
+      if (ignore.has(key)) { if (p.Id) every.delete(p.Id); continue; }
+      if (p.Id) every.set(p.Id, p);
       // A product that was renamed leaves its old model key behind, so drop that too.
       const wasAt = p.Id ? byId.get(p.Id) : null;
       if (wasAt && wasAt !== key) map.delete(wasAt);
@@ -356,6 +359,17 @@ export async function catalogVendors(si, catalogs) {
       });
     }
   }
+  /* Who sells it NOW. About thirty models are in SI twice, a live product and a retired one, and
+     the map holds only whichever was published last. When that was the retired copy, its empty or
+     years-old supplier hid the right one, and the Orders page fell back to the quote: 49 access
+     points listed under a supplier that had closed. Only the supplier is corrected here. The
+     rest of the entry stays as it was, because the stock push writes to that exact product. */
+  const now = currentSuppliers(every.values());
+  for (const [key, v] of map) {
+    if (v.vendor && !v.full?.Discontinued) continue;            // live, with a supplier: nothing to look up
+    v.vendor = now.byModel.get(key) || now.byLink.get(linkKey(v.full?.AccountingItemName)) || v.vendor;
+  }
+  map.byLink = now.byLink;
   // Blank out RQ SKUs that identify more than one product, so an untrustworthy one is
   // ignored rather than silently returning another product's stock. Counted on the final
   // map, not while reading -- a SKU someone has since corrected must not still count
@@ -381,6 +395,29 @@ export async function catalogVendors(si, catalogs) {
     .sort((a, b) => b[1].length - a[1].length)
     .map(([sku, ms]) => ({ sku, models: ms }));
   return map;
+}
+
+/* The QuickBooks item a product is linked to, as a key. Blank for the catch-all items, which
+   hold unrelated parts and so say nothing about who sells one of them. */
+function linkKey(s) {
+  const k = String(s ?? '').trim().replace(/\s+/g, ' ').toLowerCase();
+  return /^(artpart|existing equipment|shipping|environmental|levy|levies)/.test(k) ? '' : k;
+}
+
+/* Supplier by model, and by QuickBooks item, from live products only. The second finds a renamed
+   part: AN-520-AP-I is retired, but it and AN-520-AP-I-1 are linked to one QuickBooks item. Where
+   live products disagree there is no answer, and it is left for a person. */
+export function currentSuppliers(products) {
+  const model = new Map(), link = new Map();
+  const add = (m, k, v) => { if (k) m.set(k, (m.get(k) ?? new Set()).add(v)); };
+  for (const p of products) {
+    const v = String(p.Vendor ?? '').trim();
+    if (p.Discontinued || !v || v === 'N/A' || !p.Model) continue;
+    add(model, p.Model.trim().toLowerCase(), v);
+    add(link, linkKey(p.AccountingItemName), v);
+  }
+  const sure = m => new Map([...m].filter(([, s]) => s.size === 1).map(([k, s]) => [k, [...s][0]]));
+  return { byModel: sure(model), byLink: sure(link) };
 }
 
 /* ---------- purchasing ---------- */
@@ -415,7 +452,8 @@ export function orderLines(detail, vendorMap) {
     // added; the catalog is current. This is what lets one catalog fix reach every job.
     const cat = vendorMap?.get(key);
     if (cat?.doNotOrder) continue;                         // flagged in the catalog since quoting
-    const fromCatalog = cat?.vendor;
+    // A model that has left the catalog is still linked to its QuickBooks item on the quote.
+    const fromCatalog = cat?.vendor || vendorMap?.byLink?.get(linkKey(it.AcctgName));
     const fromItem = (it.Vendor && it.Vendor !== 'N/A') ? it.Vendor : '';
     const row = byProduct.get(key) ?? {
       model: it.Model,
