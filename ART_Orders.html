@@ -2007,6 +2007,11 @@ const tickOpenJobs = new Set();
 
 function parseTickNote(t) { const m = /^\s*[\d.]+\s+(coming|site|shop)\b/.exec(String(t ?? '')); return m ? m[1] : ''; }
 
+/* Connectors, plates, patch cables: bought in bulk and never counted, so nothing can say whether
+   one came. They keep their tick and are not asked about. Dearer uncounted parts still are. */
+const SMALL_PART = 50;
+const smallPart = l => !l.item.counted && (Number(l.cost) || 0) < SMALL_PART;
+
 function tickJobs() {
   const byItem = new Map(), lines = [];
   for (const p of projects) {
@@ -2026,7 +2031,7 @@ function tickJobs() {
   const hides = x => { const t = byItem.get(x.k), short = t.need - x.l.item.stock - x.l.item.onOrder - onPos(pickKey(x.l)); return Math.max(0, short) > Math.max(0, short - t.old); };
   const jobs = new Map();
   for (const x of lines) {
-    if (!x.note && !hides(x)) continue;
+    if (!x.note && (smallPart(x.l) || !hides(x))) continue;
     const id = x.note + '|' + jobId(x.p);
     if (!jobs.has(id)) jobs.set(id, { id, p: x.p, note: x.note, lines: [], value: 0 });
     const j = jobs.get(id); j.lines.push(x.l); j.value += x.l.have * (Number(x.l.cost) || 0);
@@ -2059,7 +2064,7 @@ function ticksPanel() {
     '<div class="lt-head" onclick="ticksToggle()"><span class="panel-title">Old ticks to sort out</span>' +
       '<span class="vendor-meta">' + (count('') ? count('') + ' part' + (count('') === 1 ? '' : 's') + ' ticked as ordered in 2026 that QuickBooks can’t find' : 'all sorted') + '</span>' +
       '<span class="spacer"></span><span style="color:var(--text3);font-size:12px">' + (ticksOpen ? 'hide' : 'sort') + '</span></div>' +
-    '<div class="lt-body"><p class="lt-hint">Each was ticked as ordered, but there is not enough stock or on order in QuickBooks to cover it, and the job has not been billed for it. Say where it is. Open a job to answer part by part.</p>' +
+    '<div class="lt-body"><p class="lt-hint">Each was ticked as ordered, but there is not enough stock or on order in QuickBooks to cover it, and the job has not been billed for it. Say where it is. Open a job to answer part by part. Small parts we buy in bulk are left out.</p>' +
       '<div class="lt-row">' + TICK_TABS.map(([k, label]) => '<button class="btn btn-sm' + (tickTab === k ? '' : ' btn-ghost') + '" onclick="setTickTab(\'' + k + '\')">' + label + ' ' + count(k) + '</button>').join('') +
         (tickUndo ? '<button class="btn btn-ghost btn-sm" onclick="tickUndoLast()"' + (busy ? ' disabled' : '') + '>Undo last answer</button>' : '') + '</div>' +
       '<div class="lt-row"><input id="tickFind" style="flex:1" placeholder="Find a job, client, part or supplier" value="' + esc(tickFind) + '" oninput="setTickFind(this.value)"></div>' +
