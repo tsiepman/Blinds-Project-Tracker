@@ -168,6 +168,8 @@
   .fix-hits .btn { justify-content: flex-start; text-align: left; }
 
   .po-box input { width: 74px; text-align: right; padding: 5px 7px; font-size: 14px; }
+  .po-go { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin: 0 0 14px; padding: 10px 14px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface2); }
+  .po-go input { flex: 0 1 260px; min-width: 0; padding: 7px 9px; }
   .po-list { padding: 12px 16px 6px; border-bottom: 1px solid var(--border); }
   .po-list .w { width: 74px; text-align: right; padding: 5px 7px; font-size: 13px; }
   .po-list label, .po-foot .sm2 { font-size: 11.5px; color: var(--text3); font-weight: 400; }
@@ -537,8 +539,10 @@ function jobLines(p) {
   // Put on a PO for this job. It is not a tick, so the two together must not pass the need.
   const onPo = new Map();
   for (const l of all) {
-    const k = pickKey(l); if (!onPo.has(k)) onPo.set(k, pos.length ? onPosForJob(p.ProjectNumber || '', k) : 0);
-    l.po = Math.min(l.toBuy, onPo.get(k)); onPo.set(k, onPo.get(k) - l.po);
+    const k = pickKey(l); if (!onPo.has(k)) onPo.set(k, pos.length ? { ...onPosForJob(p.ProjectNumber || '', k) } : { here: 0, coming: 0 });
+    const o = onPo.get(k);
+    l.poHere = Math.min(l.toBuy, o.here); o.here -= l.poHere;
+    l.po = l.poHere + Math.min(l.toBuy - l.poHere, o.coming); o.coming -= l.po - l.poHere;
     l.done = l.have + l.po >= l.need;
   }
   all.unmatched = avail ? [...avail].filter(([, q]) => q > 0.001).map(([k, q]) => ({ name: (qb.byName.get(k) || {}).name || k, qty: q })) : [];
@@ -667,7 +671,7 @@ function render() {
 
   if (view === 'job') {
     document.getElementById('app').innerHTML = head +
-      '<p class="page-sub">Every open job, what it still needs, and what has been marked ordered.' + hidden + '</p>' + qbBanner() +
+      '<p class="page-sub">Every open job, what it still needs, and what has been marked ordered.' + hidden + '</p>' + qbBanner() + poGoBar() +
       '<div class="controls">' + switcher +
         '<div style="flex:1 1 220px"><label class="fld" for="jobSearch">Find a job</label><input id="jobSearch" style="width:100%" placeholder="Number, name or client" value="' + esc(jobSearch) + '" oninput="setJobSearch(this.value)"></div>' +
         '<div style="align-self:flex-end"><button class="btn btn-ghost btn-sm" onclick="load()">Refresh</button></div>' +
@@ -738,7 +742,7 @@ function render() {
 
   document.getElementById('app').innerHTML = head +
     '<p class="page-sub">What upcoming jobs need, grouped by supplier, counted back from when each phase starts.' + hidden + '</p>' +
-    qbBanner() +
+    qbBanner() + poGoBar() +
     '<div class="controls">' + switcher +
       '<div><label class="fld">Look ahead</label><select id="horizon" onchange="setHorizon(this.value)">' +
         [4, 8, 12, 26].map(w => '<option value="' + w + '"' + (w === horizonWeeks ? ' selected' : '') + '>' + w + ' weeks</option>').join('') +
@@ -885,7 +889,8 @@ function jobCard(j, i) {
       return '<div class="job-phase">' + label + '</div>' + ls.map(([l, n]) => {
         const done = l.done;
         const part = !done && l.have > 0 ? ' <span class="tag t-soon">' + qty(l.have, l.bulk) + ' of ' + qty(l.need, l.bulk) + ' marked</span>' : '';
-        const po = l.po > 0 ? ' <span class="tag t-done">' + qty(l.po, l.bulk) + ' on a PO</span>' : '';
+        const po = (l.po > l.poHere ? ' <span class="tag t-done">' + qty(l.po - l.poHere, l.bulk) + ' on a PO</span>' : '') +
+          (l.poHere ? ' <span class="tag t-done">' + qty(l.poHere, l.bulk) + ' came in</span>' : '');
         return '<div class="jl' + (done ? ' done' : '') + '">' +
           '<div class="line-box"><input type="checkbox" aria-label="' + esc(l.model) + ' ordered"' + (done ? ' checked' : '') + (busy || markMax(l) <= 0 ? ' disabled' : '') + ' onchange="jobLine(' + i + ',' + n + ',this.checked)"></div>' +
           '<div class="jl-main"><div class="line-model">' + esc(l.model) + part + po + '</div><div class="line-desc">' + esc(l.desc) + '</div></div>' +
@@ -1447,8 +1452,8 @@ async function changeRules(change) {
    what it did in the row "posync". This page only reads that one. */
 const PO_FIRST = 1002;                             // PO 1001 was made in QuickBooks by hand
 const PO_HOLD = new Set(['ADVAN3991']);            // not to be ordered for until Trevor says
-let pos = [], poOpenBy = null, poRefs = [], poRows = [];
-let poOpen = new Set(), poUndo = null, poFind = { v: '', q: '' }, poHits = [];
+let pos = [], poOpenBy = null, poLanded = new Map(), poJobs = null, poRefs = [], poRows = [];
+let poGoText = '', poOpen = new Set(), poUndo = null, poFind = { v: '', q: '' }, poHits = [];
 let poDraft = (() => { try { return JSON.parse(localStorage.getItem('orders.poDraft') || '{}') || {}; } catch { return {}; } })();
 
 const vKey = v => String(v ?? '').trim().toLowerCase();
@@ -1511,20 +1516,40 @@ function landed(l, po) {
 /* How many of a part are on POs made here: still coming, or here and not in the stock figure yet. */
 function onPos(key) {
   if (!poOpenBy) {
-    poOpenBy = new Map();
-    for (const po of pos) for (const l of po.lines) { const k = poKey(l); poOpenBy.set(k, (poOpenBy.get(k) || 0) + coming(l) + landed(l, po)); }
+    poOpenBy = new Map(); poLanded = new Map(); poJobs = null;
+    for (const po of pos) for (const l of po.lines) {
+      const k = poKey(l), n = landed(l, po);
+      poLanded.set(k, (poLanded.get(k) || 0) + n); poOpenBy.set(k, (poOpenBy.get(k) || 0) + coming(l) + n);
+    }
   }
   return poOpenBy.get(key) || 0;
 }
 /* How many were ordered for one job. What is not coming comes off the stock share first. */
+/* Ordered for a job is not kept for it: whoever scans a part out first has it. So what came in for a
+   job counts only while there is enough left in stock. When there is not, the job the PO lists last
+   loses it first, and the part shows as not ordered for that job again. */
 function onPosForJob(number, key) {
-  let n = 0;
-  for (const po of pos) for (const l of po.lines) {
-    if (poKey(l) !== key) continue;
-    let left = l.qty - l.off;
-    for (const j of l.jobs) { const q = Math.min(j.qty, left); left -= q; if (numKey(j.number) === numKey(number)) n += q; }
+  if (!poOpenBy) onPos(key);
+  if (!poJobs) {
+    poJobs = new Map();
+    for (const po of pos) for (const l of po.lines) {
+      const k = poKey(l), m = poJobs.get(k) || new Map(); poJobs.set(k, m);
+      let left = l.qty - l.off, got = l.got;
+      for (const j of l.jobs) {
+        const q = Math.min(j.qty, left), h = Math.min(q, got); left -= q; got -= h;
+        const x = m.get(numKey(j.number)) || { here: 0, coming: 0 }; x.here += h; x.coming += q - h; m.set(numKey(j.number), x);
+      }
+    }
+    for (const [k, m] of poJobs) {
+      const item = k.startsWith('qb:') && qb ? qb.byName.get(k.slice(3)) : null;
+      let pool = item && item.counted ? item.stock + (poLanded.get(k) || 0) : Infinity;
+      for (const [job, x] of m) {
+        const need = item ? (qb.left.get(job) || new Map()).get(nameKey(item.name)) || 0 : Infinity;
+        x.here = Math.min(x.here, need, pool); pool -= x.here;
+      }
+    }
   }
-  return n;
+  return (poJobs.get(key) || new Map()).get(numKey(number)) || { here: 0, coming: 0 };
 }
 
 /* Who q of a part is for: the soonest jobs that stock and earlier orders do not cover, then stock. */
@@ -1579,7 +1604,7 @@ function draftLines(v, rows) {
 function poBox(r, ref) {
   if (!r.vendor || r.done) return '';
   const q = draftOf(r.vendor).qty[pickKey(r)] || '';
-  return '<div class="line-num po-box"><label class="lbl" for="pq' + ref + '">put on PO</label><input id="pq' + ref + '" type="number" min="0" step="1" value="' + q + '" onkeydown="poNext(event,this)" onchange="poQty(' + ref + ',this.value)"></div>';
+  return '<div class="line-num po-box"><label class="lbl" for="pq' + ref + '">qty to order</label><input id="pq' + ref + '" type="number" min="0" step="1" value="' + q + '" onkeydown="poNext(event,this)" onchange="poQty(' + ref + ',this.value)"></div>';
 }
 /* Tab and Enter go to the next part's box, not to its "ordered" tick, and then to the search. */
 function poNext(e, el) {
@@ -1629,15 +1654,15 @@ function poCard(po) {
   const i = poRefs.push(po) - 1, open = poOpen.has(po.no), all = po.lines.reduce((n, l) => n + l.qty - l.off, 0), got = po.lines.reduce((n, l) => n + l.got, 0);
   const n = po.lines.filter(l => l.qty > l.off).length, isOpen = poIsOpen(po), typed = recv[po.id] || {}, any = Object.values(typed).some(q => q > 0);
   const why = poSync.why[po.id];
-  return '<div class="tk"><div class="tk-h" role="button" tabindex="0" aria-expanded="' + open + '" onclick="poToggle(' + i + ')" onkeydown="if(event.target===this&&(event.key===\'Enter\'||event.key===\' \')){event.preventDefault();poToggle(' + i + ')}">' +
+  return '<div class="tk" id="poc' + po.no + '"><div class="tk-h" role="button" tabindex="0" aria-expanded="' + open + '" onclick="poToggle(' + i + ')" onkeydown="if(event.target===this&&(event.key===\'Enter\'||event.key===\' \')){event.preventDefault();poToggle(' + i + ')}">' +
     '<span class="job-chev">' + (open ? '▾' : '▸') + '</span><span class="tk-n"><b>PO ' + po.no + '</b> · ' + fmtY(new Date(po.at)) + (po.by ? ' · ' + esc(po.by) : '') +
     '<div class="mini">' + n + ' part' + (n === 1 ? '' : 's') + (why ? ' · <span class="oth">QuickBooks is waiting</span>' : '') + '</div></span><span class="tag ' + (!got ? 't-none' : isOpen ? 't-soon' : 't-done') + '">' + got.toLocaleString() + ' of ' + all.toLocaleString() + ' arrived</span></div>' +
     (!open ? '' : po.lines.map((l, k) => {
-      let left = l.qty - l.off; const who = l.jobs.map(j => { const q = Math.min(j.qty, left); left -= q; return q > 0 ? qty(q, l.bulk) + ' for ' + esc(j.number) : ''; }).filter(Boolean);
-      if (left > 0) who.push(qty(left, l.bulk) + ' for stock');
+      let left = l.qty - l.off; const who = l.jobs.map(j => { const q = Math.min(j.qty, left); left -= q; return q > 0 ? esc(j.number) + ' (' + qty(q, l.bulk) + ')' : ''; }).filter(Boolean);
+      if (left > 0) who.push('stock (' + qty(left, l.bulk) + ')');
       const c = coming(l), tail = [l.got ? qty(l.got, l.bulk) + ' arrived' : '', l.got && c ? qty(c, l.bulk) + ' still to come' : ''].filter(Boolean).join(', ');
       return '<div class="tk-l"><span class="tk-n"' + (c || l.got ? '' : ' style="opacity:.5;text-decoration:line-through"') + '><b>' + qty(l.qty, l.bulk) + ' × ' + esc(l.name) + '</b>' + (tail ? ' <span class="tag ' + (c ? 't-soon' : 't-done') + '">' + tail + '</span>' : '') +
-        '<div class="mini">' + esc(l.desc) + '</div><div class="mini">' + who.join(', ') + (poKey(l).startsWith('qb:') ? '' : ' · not in QuickBooks yet') + '</div></span>' +
+        '<div class="mini">' + esc(l.desc) + '</div><div class="mini">' + (who.length ? 'Ordered for ' + who.join(', ') : '') + (poKey(l).startsWith('qb:') ? '' : ' · not in QuickBooks yet') + '</div></span>' +
         '<span class="po-in">' + (c ? '<label class="sm2">arrived <input id="pa' + i + '_' + k + '" class="w" type="number" min="0" max="' + c + '" step="1" value="' + (typed[l.key] || '') + '"' + (busy ? ' disabled' : '') + ' oninput="poCame(' + i + ',' + k + ',this)"></label>' : '') +
         (c || l.off ? '<label class="sm2">not coming <input id="po' + i + '_' + k + '" class="w" type="number" min="0" max="' + (l.qty - l.got) + '" step="1" value="' + (l.off || '') + '"' + (busy ? ' disabled' : '') + ' onchange="poOff(' + i + ',' + k + ',this.value)"></label>' : '') + '</span></div>';
     }).join('') +
@@ -1661,6 +1686,29 @@ function poCame(i, k, el) {
   const t = recv[po.id] = recv[po.id] || {}, q = wholeQty(el.value);
   q ? t[l.key] = q : delete t[l.key];
   const b = document.getElementById('pr' + i); if (b) b.disabled = busy || !Object.keys(t).length;
+}
+/* The packing slip has our PO number on it, so that is all it takes to find the PO. */
+function poGoBar() {
+  return '<div class="po-go"><label for="poGo"><b>Receive a shipment</b></label>' +
+    '<input id="poGo" inputmode="numeric" autocomplete="off" placeholder="PO number on the packing slip" value="' + esc(poGoText) + '" oninput="poGoText=this.value" onkeydown="if(event.key===\'Enter\')poGo()">' +
+    '<button class="btn btn-sm" onclick="poGo()">Open PO</button></div>';
+}
+async function poGo() {
+  const no = Number((/\d+/.exec(poGoText) || [])[0]); if (!no) { toast('Type the PO number from the packing slip', true); return; }
+  if (no === PO_FIRST - 1) { toast('PO ' + no + ' is the stock from Advance. Leave it and ask Trevor.', true); return; }
+  const find = () => pos.find(x => x.no === no);
+  if (!find() && !usingSample) {                      // made since this page was opened?
+    try { setRows(await items(LIST.stock)); } catch (e) { console.warn('PO:', e.message); toast('Could not look that up. Press Refresh and try again.', true); return; }
+  }
+  const po = find(); if (!po) { toast('There is no PO ' + no + ' on this page', true); return; }
+  if (!poShows(po)) { toast('PO ' + no + (po.lines.some(l => l.got) ? ' all arrived already' : ' was cancelled'), true); return; }
+  poGoText = ''; poOpen.add(no);
+  if (view === 'job') setView('supplier');
+  render();                                           // a supplier can be on screen for the first time
+  const v = vendorRefs.find(x => vKey(x) === vKey(po.vendor)); openVendors.add(v); saveOpenVendors(); render();
+  const el = document.getElementById('poc' + no); if (!el) return;
+  el.scrollIntoView({ block: 'center' });
+  const box = el.querySelector('.po-in input'); if (box && poIsOpen(po)) box.focus({ preventScroll: true });
 }
 function poUndoBar() {
   return poUndo ? '<div class="po-undo">PO ' + poUndo.no + ' is cancelled. What had not arrived is back on the list. <button class="btn btn-ghost btn-sm" onclick="poUncancel()"' + (busy ? ' disabled' : '') + '>Undo</button></div>' : '';
