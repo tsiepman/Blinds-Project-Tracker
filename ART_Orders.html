@@ -167,6 +167,13 @@
   .fix-hits { display: flex; flex-direction: column; gap: 4px; margin-top: 5px; }
   .fix-hits .btn { justify-content: flex-start; text-align: left; }
 
+  .po-box input { width: 74px; text-align: right; padding: 5px 7px; font-size: 14px; }
+  .po-list { padding: 12px 16px 6px; border-bottom: 1px solid var(--border); }
+  .po-list .w { width: 74px; text-align: right; padding: 5px 7px; font-size: 13px; }
+  .po-list label, .po-foot .sm2 { font-size: 11.5px; color: var(--text3); font-weight: 400; }
+  .po-foot { padding: 12px 16px 6px; background: var(--surface2); }
+  .po-undo { background: var(--yellow-dim); color: var(--yellow); border-radius: var(--radius); padding: 9px 14px; margin-bottom: 14px; font-size: 13px; }
+
   .centre { display: flex; align-items: center; justify-content: center; min-height: 70vh; }
   .card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg); padding: 32px; max-width: 400px; text-align: center; }
   .card h2 { font-size: 20px; margin-bottom: 8px; }
@@ -176,7 +183,7 @@
     .job-acts { margin-left: 22px; }
     .jl { flex-wrap: wrap; }
     .jl-vendor { text-align: left; min-width: 0; }
-    .line { flex-wrap: wrap; }
+    .line { flex-wrap: wrap; } .line-main { flex: 1 0 calc(100% - 40px); } .line-num { min-width: 3.6em; }
     .line-by { text-align: left; min-width: 0; }
     .line-desc { white-space: normal; }
   }
@@ -329,6 +336,7 @@ async function load() {
       try { catalogVendors = JSON.parse((row('vendors') || {}).DataJson || '[]'); } catch { catalogVendors = []; }
       try { stockOverrides = (JSON.parse((row('stock') || {}).DataJson || '{}') || {}).overrides || {}; } catch { stockOverrides = {}; }
       supplierRules = readRules((row('suppliers') || {}).DataJson);
+      setPos(st.map(readPo).filter(Boolean)); poUndo = null;
     } catch (e) { /* list not created yet: nothing matched by hand */ }
     await loadQuickBooks();
     itemSuppliers = null;
@@ -486,8 +494,13 @@ function statusOf(p) { return String(p.Progress || '').trim().toLowerCase(); }
 function onBoard(p) { const s = statusOf(p); return !s || ORDER_STATUSES.includes(s); }
 
 // A job's buyable lines. l.ordered is D-Tools' own ordered flag, unused today but honoured.
+// Read once per job: the page is redrawn on every key typed, and there are hundreds of jobs.
+const linesRead = new WeakMap();
 function linesOf(p) {
-  try { return JSON.parse(p.OrderLinesJson || '[]').filter(l => l.model && !l.ordered); } catch { return []; }
+  const had = linesRead.get(p); if (had && had.from === p.OrderLinesJson) return had.lines;
+  let lines = []; try { lines = JSON.parse(p.OrderLinesJson || '[]').filter(l => l.model && !l.ordered); } catch {}
+  linesRead.set(p, { from: p.OrderLinesJson, lines });
+  return lines;
 }
 
 /* What one job still needs.
@@ -520,11 +533,20 @@ function jobLines(p) {
     l.toBuy = Math.max(0, Math.min(l.need, l.full - orderedQty(l.key)));
     l.have = l.need - l.toBuy;
   }
+  // Put on a PO for this job. It is not a tick, so the two together must not pass the need.
+  const onPo = new Map();
+  for (const l of all) {
+    const k = pickKey(l); if (!onPo.has(k)) onPo.set(k, pos.length ? onPosForJob(p.ProjectNumber || '', k) : 0);
+    l.po = Math.min(l.toBuy, onPo.get(k)); onPo.set(k, onPo.get(k) - l.po);
+    l.done = l.have + l.po >= l.need;
+  }
   all.unmatched = avail ? [...avail].filter(([, q]) => q > 0.001).map(([k, q]) => ({ name: (qb.byName.get(k) || {}).name || k, qty: q })) : [];
   return all;
 }
 /* What to save so that q of what is still needed reads as ordered. */
 function markOf(l, q) { return q > 0 ? l.off + q : null; }
+/* The most a tick can cover: what is on a PO is ordered already. */
+function markMax(l) { return Math.max(l.have, l.need - l.po); }
 
 function build() {
   const today = new Date();
@@ -568,7 +590,7 @@ function build() {
   for (const r of byKey.values()) {
     // Net off stock. Without it, order is the gross requirement and the banner says so.
     const look = stockLookup(r);
-    r.stock = look.stock; r.onOrder = look.onOrder || 0; r.stockKey = look.key; r.stockWhy = look.why;
+    r.stock = look.stock; r.onPo = onPos(pickKey(r)); r.onOrder = (look.onOrder || 0) + r.onPo; r.stockKey = look.key; r.stockWhy = look.why;
 
     // Each job on the row has its own order-by date, so the quantity splits: what is
     // already due, and what is only needed later. A row can read "overdue" on the
@@ -586,9 +608,9 @@ function build() {
     r.qtyLater = r.qty - r.qtyNow;
 
     // Stock and anything already on a purchase order cover the soonest jobs first.
-    const covers = r.stock === null ? 0 : r.stock + r.onOrder;
-    r.orderNow = r.stock === null ? r.qtyNow : Math.max(0, r.qtyNow - covers);
-    r.orderLater = r.stock === null ? r.qtyLater : Math.max(0, r.qtyLater - Math.max(0, covers - r.qtyNow));
+    const covers = (r.stock || 0) + r.onOrder;
+    r.orderNow = Math.max(0, r.qtyNow - covers);
+    r.orderLater = Math.max(0, r.qtyLater - Math.max(0, covers - r.qtyNow));
     r.order = r.orderNow + r.orderLater;
 
     if (r.needBy) {
@@ -655,9 +677,9 @@ function render() {
   const built = build();
   // Stock on hand covers the whole need: nothing to buy, so it leaves the list and the
   // counts. Still viewable, because stock is shared across jobs and worth a glance.
-  const covered = built.filter(r => r.stock !== null && r.order <= 0);
-  const rows = showCovered ? built : built.filter(r => !(r.stock !== null && r.order <= 0));
-  const toBuy = built.filter(r => !(r.stock !== null && r.order <= 0));
+  const covered = built.filter(r => r.order <= 0);
+  const rows = showCovered ? built : built.filter(r => r.order > 0);
+  const toBuy = built.filter(r => r.order > 0);
   const late = toBuy.filter(r => r.urgency === 'late');
   const soon = toBuy.filter(r => r.urgency === 'soon');
   // What is left to buy: net of stock once a report is loaded, the gross need before.
@@ -677,6 +699,9 @@ function render() {
     if (!vendors.has(v)) vendors.set(v, []);
     vendors.get(v).push(r);
   }
+  // A supplier with an open PO or a started order shows even when no job needs anything from them.
+  for (const v of [...pos.filter(poIsOpen).map(po => po.vendor), ...Object.values(poDraft).filter(d => d.keep || d.extra.length).map(d => d.v)])
+    if (![...vendors.keys()].some(k => vKey(k) === vKey(v))) vendors.set(v, []);
   const rankOf = { late: 0, soon: 1, ok: 2, none: 3 };
   // Vendors with something late float to the top.
   const vendorOrder = [...vendors.entries()].sort((a, b) => {
@@ -685,13 +710,14 @@ function render() {
   });
 
   vendorRefs = vendorOrder.map(([v]) => v);
+  poRefs = []; poRows = vendorOrder.map(([, g]) => g.filter(r => !r.done));
   const body = vendorOrder.length ? vendorOrder.map(([v, g], vi) => {
     const open = g.filter(r => !r.done);
-    const buy = open.filter(r => !(r.stock !== null && r.order <= 0));
+    const buy = open.filter(r => r.order > 0);
     const val = buy.reduce((n, r) => n + r.orderNow * r.cost, 0);
     const nNow = buy.filter(r => r.orderNow > 0).length;
     const nLate = buy.filter(r => r.urgency === 'late').length, nSoon = buy.filter(r => r.urgency === 'soon').length;
-    const isOpen = openVendors.has(v);
+    const isOpen = openVendors.has(v), nPo = pos.filter(po => vKey(po.vendor) === vKey(v) && poIsOpen(po)).length;
     // Collapsed by default so the whole week reads as one list of suppliers; the tags keep
     // anything overdue visible without opening it.
     return '<div class="vendor">' +
@@ -702,10 +728,11 @@ function render() {
         '<span class="vendor-name">' + esc(v) + '</span>' +
         (nLate ? '<span class="tag t-late">' + nLate + ' overdue</span>' : '') +
         (nSoon ? '<span class="tag t-soon">' + nSoon + ' this week</span>' : '') +
+        (nPo ? '<span class="tag t-done">' + nPo + ' open PO' + (nPo === 1 ? '' : 's') + '</span>' : '') +
         '<span class="vendor-meta">' + (nNow ? nNow + ' to order now · ~$' + Math.round(val).toLocaleString() + ' · ' : '') +
         buy.length + ' line' + (buy.length === 1 ? '' : 's') + ' in the window' +
         (g.length > open.length ? ' · ' + (g.length - open.length) + ' just marked' : '') + '</span></div>' +
-      (isOpen ? [...open, ...g.filter(r => r.done)].map(lineHtml).join('') : '') + '</div>';
+      (isOpen ? poSection(v) + [...open, ...g.filter(r => r.done)].map(lineHtml).join('') + (v === '(no vendor set)' ? '' : poFoot(v, vi, poRows[vi])) : '') + '</div>';
   }).join('') : '<div class="empty">Nothing to order in the next ' + horizonWeeks + ' weeks.</div>';
 
   document.getElementById('app').innerHTML = head +
@@ -730,7 +757,7 @@ function render() {
       tot('', toBuy.filter(needsSupplier).length, 'supplier to pick') +
     '</div>' +
     (covered.length ? '<div style="margin:-6px 0 14px"><button class="btn btn-ghost btn-sm" onclick="toggleCovered()">' + (showCovered ? 'Hide' : 'Show') + ' ' + covered.length + ' line' + (covered.length === 1 ? '' : 's') + ' covered by stock</button></div>' : '') +
-    stockPanel() + supplierPanel(toBuy) + ticksPanel() + fixPanel(built) + unmatchedPanel() + leadPanel() + body + '</div>';
+    stockPanel() + supplierPanel(toBuy) + ticksPanel() + fixPanel(built) + unmatchedPanel() + leadPanel() + poUndoBar() + body + poOther(vendorRefs) + '</div>';
 }
 
 /* ---------- by job ----------
@@ -765,7 +792,7 @@ function jobList() {
         if (due.done) return { date: '', placeholder: false, done: true };
         return { date: dtools, placeholder: due.placeholder };
       };
-      return { p, lines, done: lines.filter(l => l.have >= l.need).length,
+      return { p, lines, done: lines.filter(l => l.done).length,
                rough: phaseStart('roughIn'), finish: phaseStart('finish') };
     })
     .filter(j => j.lines.length)
@@ -841,9 +868,9 @@ function jobCard(j, i) {
   const open = openJobs.has(jobId(j.p));
   const total = j.lines.length;
   const rough = j.lines.filter(l => l.phase === 'roughIn');
-  const roughDone = rough.length > 0 && rough.every(l => l.have >= l.need);
+  const roughDone = rough.length > 0 && rough.every(l => l.done);
   const all = j.done === total;
-  const touched = j.lines.filter(l => l.have > 0).length;   // includes part-marked lines
+  const touched = j.lines.filter(l => l.have > 0 || l.po > 0).length;   // includes part-marked lines
   const state = all ? '<span class="tag t-done">all marked</span>'
     : touched ? '<span class="tag t-soon">' + j.done + ' of ' + total + ' marked' + (touched > j.done ? ', ' + (touched - j.done) + ' part' : '') + '</span>'
     : '<span class="tag t-none">' + total + ' lines · none marked</span>';
@@ -855,13 +882,14 @@ function jobCard(j, i) {
       const ls = j.lines.map((l, n) => [l, n]).filter(([l]) => l.phase === phase);
       if (!ls.length) return '';
       return '<div class="job-phase">' + label + '</div>' + ls.map(([l, n]) => {
-        const done = l.have >= l.need;
+        const done = l.done;
         const part = !done && l.have > 0 ? ' <span class="tag t-soon">' + qty(l.have, l.bulk) + ' of ' + qty(l.need, l.bulk) + ' marked</span>' : '';
+        const po = l.po > 0 ? ' <span class="tag t-done">' + qty(l.po, l.bulk) + ' on a PO</span>' : '';
         return '<div class="jl' + (done ? ' done' : '') + '">' +
-          '<div class="line-box"><input type="checkbox" aria-label="' + esc(l.model) + ' ordered"' + (done ? ' checked' : '') + (busy ? ' disabled' : '') + ' onchange="jobLine(' + i + ',' + n + ',this.checked)"></div>' +
-          '<div class="jl-main"><div class="line-model">' + esc(l.model) + part + '</div><div class="line-desc">' + esc(l.desc) + '</div></div>' +
+          '<div class="line-box"><input type="checkbox" aria-label="' + esc(l.model) + ' ordered"' + (done ? ' checked' : '') + (busy || markMax(l) <= 0 ? ' disabled' : '') + ' onchange="jobLine(' + i + ',' + n + ',this.checked)"></div>' +
+          '<div class="jl-main"><div class="line-model">' + esc(l.model) + part + po + '</div><div class="line-desc">' + esc(l.desc) + '</div></div>' +
           '<div class="jl-vendor">' + esc(l.vendor || 'no vendor') + '</div>' +
-          '<div class="jl-ord"><input type="number" min="0" step="any" max="' + l.need + '"' +
+          '<div class="jl-ord"><input type="number" min="0" step="any" max="' + markMax(l) + '"' +
             ' aria-label="quantity of ' + esc(l.model) + ' ordered"' +
             ' title="How many were ordered. Blank or 0 clears the mark; the rest stays on the list."' +
             ' value="' + (l.have > 0 ? l.have : '') + '"' + (busy ? ' disabled' : '') +
@@ -908,7 +936,7 @@ function jobToggle(i) {
 async function jobMark(i, which) {
   const j = jobRefs[i]; if (!j) return;
   const pick = which === 'rough' ? j.lines.filter(l => l.phase === 'roughIn') : j.lines;
-  if (await setMarks(pick.map(l => [l.key, markOf(l, l.need)]))) {
+  if (await setMarks(pick.map(l => [l.key, markOf(l, markMax(l))]))) {
     toast('✓ ' + (which === 'rough' ? 'Rough-in' : 'Everything') + ' marked ordered on ' + (j.p.ProjectNumber || 'the job'));
   }
   render();
@@ -1030,7 +1058,7 @@ async function pdClear(i) {
 
 async function jobLine(i, n, on) {
   const l = jobRefs[i] && jobRefs[i].lines[n]; if (!l) return;
-  if (await setMarks([[l.key, on ? markOf(l, l.need) : null]])) toast(on ? '✓ Marked ordered' : 'Unmarked');
+  if (await setMarks([[l.key, on ? markOf(l, markMax(l)) : null]])) toast(on ? '✓ Marked ordered' : 'Unmarked');
   render();
 }
 
@@ -1041,10 +1069,10 @@ async function jobLine(i, n, on) {
 async function jobQty(i, n, raw) {
   const l = jobRefs[i] && jobRefs[i].lines[n]; if (!l) return;
   const v = parseFloat(raw);
-  const q = !Number.isFinite(v) || v <= 0 ? null : Math.min(v, l.need);
+  const q = !Number.isFinite(v) || v <= 0 ? null : Math.min(v, markMax(l));
   if (await setMarks([[l.key, q === null ? null : markOf(l, q)]])) {
     toast(q === null ? 'Unmarked'
-      : q >= l.need ? '✓ Marked ordered'
+      : q >= markMax(l) ? '✓ Marked ordered'
       : '✓ ' + qty(q, l.bulk) + ' of ' + qty(l.need, l.bulk) + ' marked ordered');
   }
   render();
@@ -1128,7 +1156,7 @@ function nameKey(s) { return String(s ?? '').trim().replace(/\s+/g, ' ').toLower
 function norm(s) { return String(s ?? '').replace(/[^A-Za-z0-9]/g, '').toUpperCase(); }
 
 async function loadQuickBooks() {
-  qb = null; qbWhy = ''; stockAsOf = '';
+  qb = null; qbWhy = ''; stockAsOf = ''; itemsFound = new Map();
   try {
     // Not /content: that redirects, and a browser will not follow a redirect that carries a sign-in.
     const meta = await graph('GET', '/sites/' + siteId + '/drive/root:/' + STOCK_FILE);
@@ -1159,8 +1187,14 @@ function setQuickBooks(file) {
 
 /* The QuickBooks item for a D-Tools line. Exact names come before loose ones, because stripping
    punctuation makes ".3M" and "3M" the same cable, and they are not. */
+let itemsFound = new Map();         // answers so far; emptied when QuickBooks or a match by hand changes
 function findItem(l) {
   if (!qb) return null;
+  const k = [l.model, l.acct, l.mfr].join('|');
+  if (!itemsFound.has(k)) itemsFound.set(k, lookItem(l));
+  return itemsFound.get(k);
+}
+function lookItem(l) {
   const by = stockOverrides[norm(l.model)];
   if (/^qb:/.test(by || '')) { const x = qb.byName.get(nameKey(by.slice(3))); if (x) return { ...x, why: 'matched by hand' }; }
   const tries = [[qb.byName, nameKey(l.acct), 'QuickBooks link'], [qb.byName, nameKey(l.model), 'model'], [qb.bySku, norm(l.mfr), 'part number'],
@@ -1219,7 +1253,7 @@ function stockPanel() {
       '<p class="lt-hint">Read from QuickBooks twice each weekday, so there is no report to load. ' +
       qb.items.filter(x => x.counted && x.stock > 0).length + ' products are in stock and ' + coming + ' are on open purchase orders.</p>' +
       '<p class="lt-hint">What a job needs is what is still on its QuickBooks estimate. Anything already billed has been taken off.</p>' +
-      '<p class="lt-hint">A part ordered without a QuickBooks purchase order does not show as on order. Tick it as ordered here instead.</p>' +
+      '<p class="lt-hint">A PO made on this page counts as on order. A part ordered any other way does not, so tick it as ordered instead.</p>' +
     '</div></div>';
 }
 function stockToggle() { stockOpen = !stockOpen; render(); }
@@ -1392,6 +1426,286 @@ async function changeRules(change) {
   finally { busy = false; }
 }
 
+/* ---------- purchase orders ----------
+   An order has a number, so a box at the door can be matched to it. Each PO is one StockSnapshot
+   row, Title "PO 1002", so two people saving at once cannot overwrite each other. Each line keeps:
+
+     qty    ordered                 jobs   which jobs it is for, soonest first
+     got    arrived (not built yet: receiving makes a bill in QuickBooks, see the Job Flow page)
+     off    not coming after all    the rest of qty, past the jobs, is for stock
+
+   What is still coming counts as "on order" here until the PO is in QuickBooks. From then on the
+   stock file counts it, so qbo must be set on the PO at the same moment or it counts twice. */
+const PO_FIRST = 1002;                             // PO 1001 was made in QuickBooks by hand
+const PO_HOLD = new Set(['ADVAN3991']);            // not to be ordered for until Trevor says
+let pos = [], poOpenBy = null, poRefs = [], poRows = [];
+let poOpen = new Set(), poUndo = null, poFind = { v: '', q: '' }, poHits = [];
+let poDraft = (() => { try { return JSON.parse(localStorage.getItem('orders.poDraft') || '{}') || {}; } catch { return {}; } })();
+
+const vKey = v => String(v ?? '').trim().toLowerCase();
+const coming = l => Math.max(0, l.qty - l.got - l.off);
+const poIsOpen = po => po.lines.some(l => coming(l) > 0);
+function readPo(i) {
+  const f = i.fields || {}, m = /^PO (\d+)$/.exec(f.Title || ''); if (!m) return null;
+  try { const d = JSON.parse(f.DataJson); return Array.isArray(d.lines) ? { ...d, id: i.id, no: Number(m[1]) } : null; } catch { return null; }
+}
+function setPos(list) { pos = list.sort((a, b) => a.no - b.no); poOpenBy = null; }
+function poData(po) { const { id, no, ...d } = po; return JSON.stringify(d); }
+
+/* How many of a part are on POs made here and still coming. */
+function onPos(key) {
+  if (!poOpenBy) {
+    poOpenBy = new Map();
+    for (const po of pos) if (!po.qbo) for (const l of po.lines) poOpenBy.set(l.key, (poOpenBy.get(l.key) || 0) + coming(l));
+  }
+  return poOpenBy.get(key) || 0;
+}
+/* How many were ordered for one job. What is not coming comes off the stock share first. */
+function onPosForJob(number, key) {
+  let n = 0;
+  for (const po of pos) for (const l of po.lines) {
+    if (l.key !== key) continue;
+    let left = l.qty - l.off;
+    for (const j of l.jobs) { const q = Math.min(j.qty, left); left -= q; if (numKey(j.number) === numKey(number)) n += q; }
+  }
+  return n;
+}
+
+/* Who q of a part is for: the soonest jobs that stock and earlier orders do not cover, then stock. */
+function shareOut(r, q) {
+  let free = Math.max(0, (r.stock || 0) + r.onOrder), left = q, held = 0, due = 0;
+  const jobs = [], isHeld = j => PO_HOLD.has(numKey(j.number));
+  for (const j of [...r.jobs].sort((a, b) => isHeld(a) - isHeld(b))) {
+    const use = Math.min(free, j.qty), short = j.qty - use; free -= use;
+    if (short <= 0) continue;
+    if (isHeld(j)) { held += short; continue; }
+    if (j.now) due += short;
+    const take = Math.min(short, left); if (take <= 0) continue;
+    left -= take;
+    const had = jobs.find(x => x.number === j.number);
+    had ? had.qty += take : jobs.push({ number: j.number, qty: take });
+  }
+  return { jobs, stock: left, held, due };
+}
+
+function draftOf(v, make) { const k = vKey(v); if (!poDraft[k] && make) poDraft[k] = { v, qty: {}, extra: [] }; return poDraft[k] || { v, qty: {}, extra: [] }; }
+function saveDraft() {
+  for (const k of Object.keys(poDraft)) { const d = poDraft[k]; if (!d.keep && !d.extra.length && !Object.keys(d.qty).length) delete poDraft[k]; }
+  try { localStorage.setItem('orders.poDraft', JSON.stringify(poDraft)); } catch {}
+}
+let pressing = false;
+addEventListener('pointerdown', () => { pressing = true; }, true);
+for (const e of ['pointerup', 'pointercancel']) addEventListener(e, () => { pressing = false; }, true);
+function keepFocus() {
+  // A change fires before the next box gets focus, and render() replaces every box. If the change
+  // came from pressing a button, wait for the press to finish, or the button is gone before the click.
+  const run = () => setTimeout(() => { const id = (document.activeElement || {}).id; render(); const el = id && document.getElementById(id); if (el) { el.focus(); if (el.select) el.select(); } }, 0);
+  pressing ? addEventListener('pointerup', run, { once: true }) : run();
+}
+const wholeQty = raw => { const n = Math.ceil(parseFloat(raw)); return Number.isFinite(n) && n > 0 ? n : 0; };
+
+/* The lines a supplier's draft would make. Only parts on screen count, so nothing is ordered unseen. */
+function draftLines(v, rows) {
+  const d = draftOf(v), want = new Map();
+  for (const r of rows) { const k = pickKey(r), q = d.qty[k]; if (q > 0) want.set(k, { r, q }); }
+  for (const x of d.extra) {
+    const had = want.get(x.key);
+    had ? had.q += x.qty : want.set(x.key, { r: rows.find(r => pickKey(r) === x.key) || null, x, q: x.qty });
+  }
+  return [...want].map(([key, { r, x, q }]) => {
+    const s = r ? shareOut(r, q) : { jobs: [], stock: q }, item = r ? (r.item ? r.item.name : '') : x.item;
+    return { key, name: item || (r ? r.model : x.name), item: item || '', mfr: (r ? (r.item && r.item.mfr) || r.mfr : x.mfr) || '', desc: (r ? r.desc : x.desc) || '',
+      qty: q, got: 0, off: 0, cost: (r ? r.cost : x.cost) || 0, bulk: !!(r ? r.bulk : x.bulk), jobs: s.jobs };
+  });
+}
+
+/* The box on a part's row. */
+function poBox(r, ref) {
+  if (!r.vendor || r.done) return '';
+  const q = draftOf(r.vendor).qty[pickKey(r)] || '';
+  return '<div class="line-num po-box"><label class="lbl" for="pq' + ref + '">put on PO</label><input id="pq' + ref + '" type="number" min="0" step="1" value="' + q + '" onkeydown="poNext(event,this)" onchange="poQty(' + ref + ',this.value)"></div>';
+}
+/* Tab and Enter go to the next part's box, not to its "ordered" tick, and then to the search. */
+function poNext(e, el) {
+  if (e.key !== 'Enter' && e.key !== 'Tab') return;
+  const all = [...el.closest('.vendor').querySelectorAll('.po-box input, .po-find')], to = all[all.indexOf(el) + (e.shiftKey ? -1 : 1)];
+  if (to) { e.preventDefault(); to.focus(); if (to.select) to.select(); }
+}
+function poNote(r) {
+  if (!r.vendor || r.done) return '';
+  const q = draftOf(r.vendor).qty[pickKey(r)] || 0, s = shareOut(r, q);
+  return (q ? '<div class="mini"><b>' + (s.jobs.length ? qty(q - s.stock, r.bulk) + ' for ' + s.jobs.map(j => esc(j.number)).join(', ') : '') +
+      (s.stock ? (s.jobs.length ? ', ' : '') + qty(s.stock, r.bulk) + ' for stock' : '') + '</b></div>' : '') +
+    (s.held ? '<div class="mini oth">On hold, don’t order yet: ' + qty(s.held, r.bulk) + ' for ' + [...new Set(r.jobs.filter(j => PO_HOLD.has(numKey(j.number))).map(j => esc(j.number)))].join(', ') + '.</div>' : '');
+}
+
+/* Under the supplier's parts: extra for stock, and the button. */
+function poFoot(v, vi, rows) {
+  const d = draftOf(v), lines = draftLines(v, rows), priced = lines.reduce((n, l) => n + l.qty * l.cost, 0), noCost = lines.filter(l => !l.cost).length;
+  const q = vKey(poFind.v) === vKey(v) ? poFind.q : '';
+  return '<div class="po-foot">' +
+    d.extra.map((x, n) => '<div class="lt-row"><span style="flex:1;min-width:0"><b>' + esc(x.name) + '</b> <span class="sm2">for stock' + (x.item ? '' : ', not in QuickBooks yet') + '</span></span>' +
+      '<input id="px' + vi + '_' + n + '" class="w" type="number" min="0" step="1" aria-label="How many ' + esc(x.name) + '" value="' + x.qty + '" onchange="poExtraQty(' + vi + ',' + n + ',this.value)">' +
+      '<button class="lt-del" title="Remove" onclick="poExtraQty(' + vi + ',' + n + ',0)">×</button></div>').join('') +
+    '<div class="lt-row"><input id="pf' + vi + '" class="po-find" style="flex:1 1 240px" placeholder="Order a part for stock: search QuickBooks items" value="' + esc(q) + '" oninput="poSearch(' + vi + ',this.value)">' +
+      '<button class="btn btn-ghost btn-sm" onclick="poFill(' + vi + ')">Fill in what’s due now</button>' +
+      (lines.length || d.extra.length ? '<button class="btn btn-ghost btn-sm" onclick="poClear(' + vi + ')">Clear</button>' : '') +
+      '<button class="btn btn-sm" onclick="makePo(' + vi + ')"' + (lines.length && !busy ? '' : ' disabled') + '>Make PO' +
+        (lines.length ? ' · ' + lines.length + ' part' + (lines.length === 1 ? '' : 's') + (priced ? ' · ~$' + Math.round(priced).toLocaleString() : '') : '') + '</button></div>' +
+    (noCost && lines.length ? '<div class="mini">' + noCost + ' part' + (noCost === 1 ? ' has' : 's have') + ' no cost here, so ' + (noCost === 1 ? 'it is' : 'they are') + ' not in the total.</div>' : '') +
+    '<div class="fix-hits" id="ph' + vi + '">' + poHitList(vi, q) + '</div>' +
+    '</div>';
+}
+
+function poHitList(vi, q) {
+  if (q.trim().length < 2) return '';
+  return poHits.map((h, n) => '<button class="btn btn-ghost btn-sm" onclick="poExtra(' + vi + ',' + n + ')">' + esc(h.name.slice(0, 70)) + ' <span class="sm2">' + (h.counted ? h.stock + ' in stock' : 'not counted') + '</span></button>').join('') +
+    '<button class="btn btn-ghost btn-sm" onclick="poExtra(' + vi + ',-1)">Not in the list: add “' + esc(q.trim().slice(0, 50)) + '”</button>';
+}
+
+/* A supplier's open POs, each opening to its parts. */
+function poSection(v) {
+  const mine = pos.filter(po => vKey(po.vendor) === vKey(v) && poIsOpen(po)); if (!mine.length) return '';
+  return '<div class="po-list"><div class="mini" style="margin-bottom:6px"><b>Open POs</b></div>' + mine.map(po => {
+    const i = poRefs.push(po) - 1, open = poOpen.has(po.no), all = po.lines.reduce((n, l) => n + l.qty - l.off, 0), got = po.lines.reduce((n, l) => n + l.got, 0);
+    const n = po.lines.filter(l => l.qty > l.off).length;
+    return '<div class="tk"><div class="tk-h" role="button" tabindex="0" aria-expanded="' + open + '" onclick="poToggle(' + i + ')" onkeydown="if(event.target===this&&(event.key===\'Enter\'||event.key===\' \')){event.preventDefault();poToggle(' + i + ')}">' +
+      '<span class="job-chev">' + (open ? '▾' : '▸') + '</span><span class="tk-n"><b>PO ' + po.no + '</b> · ' + fmtY(new Date(po.at)) + (po.by ? ' · ' + esc(po.by) : '') +
+      '<div class="mini">' + n + ' part' + (n === 1 ? '' : 's') + '</div></span><span class="tag ' + (got ? 't-soon' : 't-none') + '">' + got.toLocaleString() + ' of ' + all.toLocaleString() + ' arrived</span></div>' +
+      (!open ? '' : po.lines.map((l, k) => {
+        let left = l.qty - l.off; const who = l.jobs.map(j => { const q = Math.min(j.qty, left); left -= q; return q > 0 ? qty(q, l.bulk) + ' for ' + esc(j.number) : ''; }).filter(Boolean);
+        if (left > 0) who.push(qty(left, l.bulk) + ' for stock');
+        return '<div class="tk-l"><span class="tk-n"' + (coming(l) || l.got ? '' : ' style="opacity:.5;text-decoration:line-through"') + '><b>' + qty(l.qty, l.bulk) + ' × ' + esc(l.name) + '</b><div class="mini">' + esc(l.desc) + '</div><div class="mini">' + who.join(', ') + (l.item ? '' : ' · not in QuickBooks yet') + '</div></span>' +
+          '<label class="sm2">not coming <input id="po' + i + '_' + k + '" class="w" type="number" min="0" max="' + (l.qty - l.got) + '" step="1" value="' + (l.off || '') + '"' + (busy ? ' disabled' : '') + ' onchange="poOff(' + i + ',' + k + ',this.value)"></label></div>';
+      }).join('') +
+      '<div class="tk-l"><span class="tk-n mini">Receiving isn’t ready yet, and this PO is not in QuickBooks yet.</span><span class="tk-b">' +
+        '<button class="btn btn-ghost btn-sm" onclick="poCopy(' + i + ')">Copy for the supplier</button>' +
+        '<button class="btn btn-ghost btn-sm" onclick="poCancel(' + i + ')"' + (busy ? ' disabled' : '') + '>Cancel PO</button></span></div>') + '</div>';
+  }).join('') + '</div>';
+}
+function poUndoBar() {
+  return poUndo ? '<div class="po-undo">PO ' + poUndo.no + ' is cancelled and its parts are back on the list. <button class="btn btn-ghost btn-sm" onclick="poUncancel()"' + (busy ? ' disabled' : '') + '>Undo</button></div>' : '';
+}
+/* Ordering for stock from somebody with nothing on the list. */
+function poOther(shown) {
+  const have = new Set(shown.map(vKey));
+  return '<div style="margin:0 0 14px"><select aria-label="Order for stock from another supplier" onchange="poAddVendor(this.value)"><option value="">Order for stock from another supplier…</option>' +
+    supplierNames().filter(v => !have.has(vKey(v))).map(v => '<option value="' + esc(v) + '">' + esc(v) + '</option>').join('') + '</select></div>';
+}
+
+function poAddVendor(v) { if (!v) return; draftOf(v, true).keep = true; openVendors.add(v); saveDraft(); saveOpenVendors(); render(); }
+function poQty(ref, raw) {
+  const r = rowRefs[ref]; if (!r) return;
+  const d = draftOf(r.vendor, true), k = pickKey(r), q = wholeQty(raw);
+  q ? d.qty[k] = q : delete d.qty[k];
+  saveDraft(); keepFocus();
+}
+function poFill(vi) {
+  const v = vendorRefs[vi], d = draftOf(v, true); let held = 0;
+  for (const r of poRows[vi] || []) { const s = shareOut(r, 0), k = pickKey(r), q = Math.ceil(s.due); held += s.held; q > 0 ? d.qty[k] = q : delete d.qty[k]; }
+  saveDraft(); render();
+  toast(held ? 'Filled in, without the parts for jobs on hold' : Object.keys(d.qty).length ? 'Filled in what is due now' : 'Nothing is due now');
+}
+function poClear(vi) { delete poDraft[vKey(vendorRefs[vi])]; saveDraft(); render(); }
+function poSearch(vi, q) {
+  poFind = { v: vendorRefs[vi], q };
+  const needle = q.trim().toLowerCase();
+  poHits = needle.length < 2 || !qb ? [] : qb.items.filter(x => (x.name + ' ' + x.mfr).toLowerCase().includes(needle)).slice(0, 8);
+  // Only the results are redrawn, so typing stays quick.
+  const el = document.getElementById('ph' + vi); if (el) el.innerHTML = poHitList(vi, q);
+}
+function poExtra(vi, n) {
+  const v = vendorRefs[vi], d = draftOf(v, true), h = n < 0 ? null : poHits[n], name = h ? h.name : poFind.q.trim(); if (!name) return;
+  const key = pickKey({ item: h, model: name });
+  if (d.extra.some(x => x.key === key)) { toast(name + ' is already on this order'); return; }
+  // Cost, description and feet-or-pieces come from any job that has used it.
+  let used = null; for (const p of projects) { used = linesOf(p).find(l => pickKey({ ...l, item: findItem(l) }) === key); if (used) break; }
+  d.extra.push({ key, name, item: h ? h.name : '', mfr: (h && h.mfr) || (used && used.mfr) || '', desc: (used && used.desc) || '', cost: Number(used && used.cost) || 0, bulk: !!(used && used.bulk), qty: 1 });
+  poFind = { v: '', q: '' }; poHits = []; saveDraft(); render();
+  const el = document.getElementById('px' + vi + '_' + (d.extra.length - 1)); if (el) { el.focus(); el.select(); }
+}
+function poExtraQty(vi, n, raw) {
+  const d = draftOf(vendorRefs[vi], true), x = d.extra[n]; if (!x) return;
+  const q = wholeQty(raw); q ? x.qty = q : d.extra.splice(n, 1);
+  saveDraft(); keepFocus();
+}
+
+async function poBase() { return '/sites/' + siteId + '/lists/' + await listId(LIST.stock) + '/items'; }
+async function makePo(vi) {
+  const v = vendorRefs[vi], lines = v ? draftLines(v, poRows[vi] || []) : []; if (!lines.length) return;
+  if (busy) { toast('Still saving the last change — try again in a moment', true); return; }
+  const po = { v: 1, vendor: v, at: new Date().toISOString(), by: whoAmI(), qbo: '', lines };
+  const next = list => Math.max(PO_FIRST - 1, ...list.map(x => x.no)) + 1;
+  busy = true;
+  try {
+    if (usingSample) { po.no = next(pos); po.id = 'demo' + po.no; setPos([...pos, po]); }
+    else {
+      // Read first: somebody else may have just ordered the same part.
+      const now = (await items(LIST.stock)).map(readPo).filter(Boolean), known = new Map(pos.map(x => [x.no, x]));
+      const clash = now.find(x => !known.has(x.no) && x.lines.some(l => coming(l) && lines.some(m => m.key === l.key)));
+      setPos(now);
+      if (clash) { toast((clash.by || 'Somebody') + ' just put one of these on PO ' + clash.no + '. Check the numbers, then make the PO again.', true); return; }
+      po.no = next(now);
+      const made = await graph('POST', await poBase(), { fields: { Title: 'PO ' + po.no, DataJson: poData(po) } });
+      if (!made) return;                                // redirecting to sign in
+      po.id = made.id;
+      setPos([...pos, po]);                             // it is saved from here on, whatever happens next
+      delete poDraft[vKey(v)]; saveDraft();
+      // Two people in the same second can take one number. The later row moves up.
+      const again = (await items(LIST.stock)).map(readPo).filter(Boolean);
+      if (again.some(x => x.no === po.no && Number(x.id) < Number(po.id))) {
+        const no = next(again);
+        await graph('PATCH', await poBase() + '/' + po.id + '/fields', { Title: 'PO ' + no });
+        po.no = no; setPos([...again.filter(x => x.id !== po.id), po]);
+      }
+    }
+    delete poDraft[vKey(v)]; saveDraft();
+    poOpen.add(po.no); openVendors.add(v); saveOpenVendors(); poUndo = null;
+    toast('✓ PO ' + po.no + ' saved. Give ' + v + ' that number.');
+  } catch (e) {
+    console.warn('PO:', e.message);
+    toast(po.id ? 'PO ' + po.no + ' saved, but its number could not be checked. Press Refresh.' : 'That PO did not save. Nothing was ordered. Try again.', true);
+  } finally { busy = false; render(); }
+}
+
+/* Change one saved PO. Read again first, so a change somebody else just made is kept. */
+async function changePo(po, change) {
+  if (busy) { toast('Still saving the last change — try again in a moment', true); return false; }
+  if (usingSample) { change(po); setPos(pos); return true; }
+  busy = true;
+  try {
+    const url = await poBase() + '/' + po.id, now = readPo(await graph('GET', url + '?expand=fields') || {});
+    if (!now) throw new Error('could not read PO ' + po.no);
+    change(now);
+    if (!await graph('PATCH', url + '/fields', { DataJson: poData(now) })) return false;
+    setPos(pos.map(x => x.id === po.id ? now : x));
+    return true;
+  } catch (e) { console.warn('PO:', e.message); toast('That did not save. Press Refresh and try again.', true); return false; }
+  finally { busy = false; }
+}
+function poToggle(i) { const po = poRefs[i]; if (!po) return; poOpen.has(po.no) ? poOpen.delete(po.no) : poOpen.add(po.no); render(); }
+async function poOff(i, k, raw) {
+  const po = poRefs[i], l = po && po.lines[k]; if (!l) return;
+  if (await changePo(po, x => { const m = x.lines[k]; m.off = Math.min(wholeQty(raw), m.qty - m.got); })) toast('✓ PO ' + po.no + ' updated');
+  render();
+}
+async function poCancel(i) {
+  const po = poRefs[i]; if (!po) return;
+  const was = po.lines.map(l => l.off);
+  if (await changePo(po, x => x.lines.forEach(l => { l.off = l.qty - l.got; }))) { poUndo = { id: po.id, no: po.no, was }; toast('PO ' + po.no + ' cancelled. Tell ' + po.vendor + '.'); }
+  render();
+}
+async function poUncancel() {
+  const u = poUndo, po = u && pos.find(x => x.id === u.id); if (!po) return;
+  if (await changePo(po, x => x.lines.forEach((l, k) => { l.off = Math.min(u.was[k] || 0, l.qty - l.got); }))) { poUndo = null; toast('✓ PO ' + po.no + ' is back'); }
+  render();
+}
+async function poCopy(i) {
+  const po = poRefs[i]; if (!po) return;
+  const text = ['PO ' + po.no, ''].concat(po.lines.filter(l => coming(l)).map(l => coming(l) + (l.bulk ? ' ft' : '') + ' x ' + l.name + (l.mfr && norm(l.mfr) !== norm(l.name) ? ' (' + l.mfr + ')' : ''))).join('\n');
+  try { await navigator.clipboard.writeText(text); toast('✓ Copied. Paste it into the order or an email.'); } catch { toast('Could not copy. Select the parts and copy them by hand.', true); }
+}
+
 /* ---------- products not found in QuickBooks ----------
    Shown as "?" rather than 0, and pointed at the right item once, by hand. */
 let fixOpen = false, fixRefs = [], fixHits = {}, fixQ = {}, fixFind = '';
@@ -1450,13 +1764,13 @@ function fixSearch(i, q) {
 }
 async function fixPick(i, n) {
   const r = fixRefs[i], h = (fixHits[i] || [])[n]; if (!r || !h) return;
-  stockOverrides[norm(r.model)] = 'qb:' + h.name; itemSuppliers = null;
+  stockOverrides[norm(r.model)] = 'qb:' + h.name; itemSuppliers = null; itemsFound = new Map();
   fixQ = {}; fixHits = {};
   if (await saveOverrides()) toast('✓ ' + r.model + ' matched to ' + h.name);
   render();
 }
 async function fixClear(model) {
-  delete stockOverrides[model]; itemSuppliers = null;
+  delete stockOverrides[model]; itemSuppliers = null; itemsFound = new Map();
   if (await saveOverrides()) toast('Match removed');
   render();
 }
@@ -1508,7 +1822,7 @@ function tickJobs() {
       if (note || old) lines.push({ p, l, note, k });
     }
   }
-  const hides = x => { const t = byItem.get(x.k), short = t.need - x.l.item.stock - x.l.item.onOrder; return Math.max(0, short) > Math.max(0, short - t.old); };
+  const hides = x => { const t = byItem.get(x.k), short = t.need - x.l.item.stock - x.l.item.onOrder - onPos(pickKey(x.l)); return Math.max(0, short) > Math.max(0, short - t.old); };
   const jobs = new Map();
   for (const x of lines) {
     if (!x.note && !hides(x)) continue;
@@ -1667,7 +1981,7 @@ function lineHtml(r) {
   const stale = r.vendor && r.vendorSource === 'project'
     ? ' <span class="tag t-soon" title="The catalog has no supplier for this part, so this is from the quote. Confirm it under Pick a supplier.">supplier from an old quote</span>'
     : !r.vendor && r.was ? ' <span class="tag t-soon">was ' + esc(r.was) + '</span>' : '';
-  const cov = !done && r.stock !== null && r.order <= 0;
+  const cov = !done && r.order <= 0;
   return '<div class="line' + (done || cov ? ' done' : '') + '">' +
     '<div class="line-box"><input type="checkbox" aria-label="' + esc(r.model) + ' ordered"' + (done ? ' checked' : '') + (busy ? ' disabled' : '') + ' onchange="toggleRow(' + ref + ', this.checked)"></div>' +
     '<div class="line-main"><div class="line-model">' + esc(r.model) + stale + (done ? ' <span class="tag t-done">marked ordered</span>' : '') + (cov ? ' <span class="tag t-done">' + (r.stock > 0 ? 'covered by stock' : 'already on order') + '</span>' : '') + '</div>' +
@@ -1676,6 +1990,7 @@ function lineHtml(r) {
     (stockAsOf ? '<div class="mini">' + (r.stockKey
         ? 'stock matched on ' + esc(r.stockKey) + ' <span style="color:var(--text3)">(' + esc(r.stockWhy) + ')</span>'
         : '<span class="oth">' + esc(r.stockWhy) + '</span>') + '</div>' : '') +
+    poNote(r) +
     // Which jobs, and whether each one is due now -- so a big "later" figure can be read
     // back to the job it belongs to without opening anything.
     '<div class="jobs">' + r.jobs.map(j => '<div><span class="jq">' + qty(j.qty, r.bulk) + '</span><span>' +
@@ -1692,13 +2007,14 @@ function lineHtml(r) {
     // is never mistaken for stock, and never ordered twice.
     '<div class="line-num"><span class="lbl">on order</span>' +
       (!stockAsOf ? '<b class="dim">—</b>'
-        : r.stock === null ? '<b class="dim">?</b>'
-        : '<b' + (r.onOrder > 0 ? '' : ' class="dim"') + ' title="On an open purchase order in QuickBooks">' + qty(r.onOrder, r.bulk) + '</b>') + '</div>' +
+        : r.stock === null && !r.onPo ? '<b class="dim">?</b>'
+        : '<b' + (r.onOrder > 0 ? '' : ' class="dim"') + ' title="On an open purchase order">' + qty(r.onOrder, r.bulk) + '</b>') + '</div>' +
     '<div class="line-num"><span class="lbl">needed</span><b>' + qty(r.qty, r.bulk) + '</b></div>' +
     // Split so a supplier order can be placed for what is actually due, and the rest is
     // still visible rather than hidden until it is late.
     '<div class="line-num order"><span class="lbl">order now</span><b' + (r.orderNow > 0 ? '' : ' class="dim"') + '>' + qty(r.orderNow, r.bulk) + '</b></div>' +
     '<div class="line-num later"><span class="lbl">later</span><b' + (r.orderLater > 0 ? '' : ' class="dim"') + '>' + qty(r.orderLater, r.bulk) + '</b></div>' +
+    poBox(r, ref) +
     '<div class="line-by">' + by + '</div></div>';
 }
 
@@ -1745,6 +2061,7 @@ function parseOrderedQty(t) { const n = parseFloat(t); return Number.isFinite(n)
 // Supplier view: a tick marks the product ordered on every job listed under it.
 async function toggleRow(i, on) {
   const r = rowRefs[i]; if (!r) return;
+  if (on && r.onPo > 0) { toast('Some of these are already on a PO. Put the rest on a PO too.', true); render(); return; }
   if (on) {
     const prev = r.jobs.map(j => { const o = ordered.get(j.key); return o ? [j.key, o.qty, o.note || '', o.at || ''] : [j.key, null]; });
     if (await setMarks(r.jobs.map(j => [j.key, j.full]))) {
