@@ -122,6 +122,9 @@
 
   .empty { text-align: center; color: var(--text3); padding: 40px 16px; font-size: 13px; }
   .banner { background: var(--yellow-dim); color: var(--yellow); text-align: center; padding: 7px; font-size: 12.5px; font-weight: 600; }
+  /* Solid, and under the header wherever the page is scrolled to, so nobody takes practice for the real thing. */
+  .banner.practice { position: sticky; top: 52px; z-index: 39; background: var(--yellow); color: #1a1300; }
+  .banner.practice a { color: inherit; margin-left: 10px; white-space: nowrap; }
   .toast { position: fixed; left: 50%; transform: translateX(-50%); bottom: 22px; background: var(--surface2); border: 1px solid var(--border); border-radius: var(--radius); padding: 11px 18px; font-size: 13.5px; font-weight: 600; z-index: 90; display: none; }
   .toast.show { display: block; }
   .toast.bad { border-color: var(--accent); color: var(--accent); }
@@ -199,6 +202,7 @@
   <span class="mark">ART</span><span class="hname">Orders <span>purchasing</span></span>
   <span id="spStatus" class="sp-status"></span>
   <span class="spacer"></span>
+  <a class="art-back" id="goPractice" href="?demo" title="Made-up jobs to practise on. Nothing is saved.">Practice</a>
   <a class="art-back" href="index.html">← All tools</a>
 </div>
 
@@ -243,6 +247,8 @@ let ordered = new Map();            // "job|model" -> { id, qty } -- see "markin
    silent. If the real schedule is wrong, that is a separate job in D-Tools. */
 let dateOverrides = new Map();
 let usingSample = false;
+const PRACTICE = location.search.includes('demo');   // made-up jobs to show people with
+if (PRACTICE) { document.title = 'PRACTICE: ART Orders'; document.getElementById('goPractice').remove(); }
 let horizonWeeks = 8;
 let showCovered = false;          // lines fully covered by stock are hidden unless asked for
 // Jobs with every line marked ordered are folded away by default. There is nothing to do
@@ -260,7 +266,7 @@ const sessionDone = new Map();      // supplier rows ticked since the last load,
 /* ---------- auth / graph ---------- */
 
 async function init() {
-  if (location.search.includes('demo')) { poDraft = {}; loadSample(); render(); return; }   // practice page: nothing is saved
+  if (PRACTICE) { poDraft = {}; loadSample(); render(); return; }   // practice page: nothing is saved
   msal_ = new msal.PublicClientApplication({
     auth: { clientId: CLIENT_ID, authority: 'https://login.microsoftonline.com/' + TENANT_ID, redirectUri: location.href.split('?')[0].split('#')[0] },
     cache: { cacheLocation: 'localStorage' }
@@ -666,7 +672,8 @@ function render() {
       '<button role="tab" aria-selected="' + (view === 'supplier') + '" class="' + (view === 'supplier' ? 'on' : '') + '" onclick="setView(\'supplier\')">By supplier</button>' +
       '<button role="tab" aria-selected="' + (view === 'job') + '" class="' + (view === 'job' ? 'on' : '') + '" onclick="setView(\'job\')">By job</button>' +
     '</div></div>';
-  const head = (usingSample ? '<div class="banner">' + (location.search.includes('demo') ? 'Practice page. These jobs are made up and nothing you do here is saved.' : 'Sample data — the sync has not written to SharePoint yet') + '</div>' : '') +
+  const head = (PRACTICE ? '<div class="banner practice">PRACTICE PAGE. These jobs are made up and nothing you do here is saved. <a href="ART_Orders.html">Go to the real page</a></div>' :
+    usingSample ? '<div class="banner">Sample data — the sync has not written to SharePoint yet</div>' : '') +
     '<div class="wrap"><h1 class="page">Orders</h1>';
 
   if (view === 'job') {
